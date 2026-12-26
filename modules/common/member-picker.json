@@ -1,0 +1,9 @@
+{
+  "kind": "member",
+  "dialog": "成员选择",
+  "position": "职位选择",
+  "confirm": "确定",
+  "mainSuffix": "(主)",
+  "key": "完整账号 ID",
+  "ready": "选中人数由 0 变为 1，确认后回读账号及主职"
+}

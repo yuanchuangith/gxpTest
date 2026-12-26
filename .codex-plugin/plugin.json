@@ -1,0 +1,22 @@
+{
+  "name": "gxp-test",
+  "version": "0.10.0",
+  "description": "用常驻 Playwright 快测单个 GXP 动作、页面或批量验收清单。用 Look 核库、跟踪进度并回传失败证据，内置浏览器补充视觉排查。",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "GXP 自动化测试",
+    "shortDescription": "清单验收、实时看板、差异复测与缺陷追踪",
+    "longDescription": "一次导入指定交接、清单与人工规则，按主项规划独立分支。明确要求执行后自动推进授权测试，保存写前断点、回执和问题记录。仅规划时不启动业务。",
+    "developerName": "Local developer",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Skills",
+      "MCP"
+    ],
+    "defaultPrompt": "使用 $gxp-test 核对本次 GXP 改动的测试范围和前置条件，先生成计划。"
+  }
+}

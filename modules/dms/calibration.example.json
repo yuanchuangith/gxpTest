@@ -1,0 +1,197 @@
+{
+  "browser": {
+    "components": {
+      "DocChangeDetailId": {
+        "kind": "filePicker",
+        "label": "文件编号"
+      },
+      "ChangeDetailsId": {
+        "kind": "filePicker",
+        "label": "待修订文件"
+      },
+      "fileCode": {
+        "selector": "[data-component-key='FileCode']"
+      },
+      "mainUpload": {
+        "selector": "[data-component-key='File']"
+      },
+      "changeTitle": {
+        "kind": "text",
+        "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+        "selector": "textarea[data-component-key='ChangeReason'],[data-component-key='ChangeReason'] textarea"
+      },
+      "addChangeDetail": {
+        "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+        "selector": "[data-component-key='DcoumentInfoList'] button:text-is(\"新增\"):not(tbody *)"
+      },
+      "changeType": {
+        "selector": "[data-component-key='ReviewType']",
+        "options": {
+          "fileAddition": "文件新增",
+          "fileRevision": "文件修订"
+        },
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "changeFileName": {
+        "selector": "[data-component-key='FileName']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeEnglishName": {
+        "selector": "[data-component-key='EnglishName']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeFileCode": {
+        "selector": "[data-component-key='FileCode']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeStrategy": {
+        "selector": "[data-component-key='FileCodeStrategyId']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "changeFileType": {
+        "selector": "[data-component-key='FileTypeId']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "pickEffective": {
+        "selector": "[data-component-key='FileSelect']"
+      },
+      "effectiveTable": {
+        "selector": "[data-component-key='EffectiveFileList']"
+      },
+      "sourceVersion": {
+        "selector": "[data-component-key='FileVersion']"
+      },
+      "sourceCode": {
+        "selector": "[data-component-key='FileCode']"
+      },
+      "changeFormList": {
+        "selector": "[data-component-key='FormList']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "addChangeChild": {
+        "selector": "[data-component-key='FormList'] button:has-text('新增')",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "changeChildName": {
+        "selector": "[data-component-key='FormName']"
+      },
+      "changeChildEnglishName": {
+        "selector": "[data-component-key='FormEnglishName']"
+      },
+      "changeChildCode": {
+        "selector": "[data-component-key='FormCode']"
+      },
+      "changeChildLevel": {
+        "selector": "[data-component-key='RiskLevel']"
+      },
+      "IsForm": {
+        "options": {
+          "0": "否",
+          "1": "是"
+        }
+      },
+      "FormType": {
+        "options": {
+          "batchProductionRecord": "批生产记录",
+          "inspectionRecord": "检验记录",
+          "batchPackagingRecord": "批包装记录",
+          "documentRecord": "成册记录",
+          "pageRecord": "页记录",
+          "templateRecord": "模板记录",
+          "template": "模板",
+          "labeling": "标识"
+        }
+      },
+      "RiskLevel": {
+        "options": {
+          "A": "A",
+          "B": "B",
+          "C": "C",
+          "N/A": "N/A"
+        }
+      },
+      "allow_extend_edit": {
+        "options": {
+          "Y": "是",
+          "N": "否"
+        }
+      },
+      "changeIsForm": {
+        "selector": "[data-component-key='IsForm']",
+        "options": {
+          "N": "否",
+          "Y": "是"
+        }
+      },
+      "changeChildType": {
+        "selector": "[data-component-key='FormType']",
+        "options": {
+          "pageRecord": "页记录"
+        }
+      },
+      "childName": {
+        "selector": "[data-component-key='FormName']"
+      },
+      "childCode": {
+        "selector": "[data-component-key='FormCode']"
+      },
+      "childType": {
+        "scope": ".ant-modal:visible",
+        "selector": "[data-component-key=\"FormType\"]",
+        "options": {
+          "pageRecord": "页记录"
+        }
+      },
+      "childEdit": {
+        "scope": ".ant-modal:visible",
+        "selector": "[data-component-key=\"allow_extend_edit\"]",
+        "options": {
+          "Y": "是",
+          "N": "否"
+        }
+      },
+      "childLevel": {
+        "scope": ".ant-modal:visible",
+        "selector": "[data-component-key=\"RiskLevel\"]"
+      },
+      "revisionFormList": {
+        "selector": "[data-component-key=\"FormList\"]"
+      },
+      "fileMenu": {
+        "kind": "menuItem",
+        "scope": ".pageContainer_top",
+        "label": "文件"
+      },
+      "openChange": {
+        "kind": "openForm",
+        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "label": "变更"
+      },
+      "openNew": {
+        "kind": "openForm",
+        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "label": "新增"
+      },
+      "changeContent": {
+        "kind": "text",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "selector": "textarea[data-component-key='ChangeContent'],[data-component-key='ChangeContent'] textarea"
+      }
+    }
+  },
+  "vars": {
+    "newType": "fileAddition",
+    "revisionType": "fileRevision",
+    "fileCodeStrategy": "",
+    "fileType": "",
+    "mainFile": "UAT-记录类型-SOP-01.docx",
+    "childYFile": "UAT-页记录-Y-01.docx",
+    "childNFile": "UAT-页记录-N-01.docx",
+    "pageLevels": "C,B,A,N/A",
+    "pageDefault": "A",
+    "pageLevel": "A"
+  }
+}

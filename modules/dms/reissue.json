@@ -1,0 +1,91 @@
+{
+  "scenario": "dms.reissue",
+  "page": "wenjianbufaliucheng",
+  "action": "iZGV7gXw",
+  "menu": [
+    "文件",
+    "已生效文件",
+    "分发信息调整"
+  ],
+  "controls": {
+    "adjustmentType": {
+      "label": "调整类型",
+      "options": {
+        "1": "补发"
+      }
+    },
+    "training": {
+      "label": "是否培训",
+      "options": {
+        "N": "否"
+      }
+    },
+    "reissueReason": {
+      "label": "申请理由"
+    },
+    "noTrainingReason": {
+      "label": "不培训理由"
+    },
+    "reissueKey": {
+      "kind": "recordKey"
+    },
+    "addTemplate": {
+      "kind": "businessPicker",
+      "picker": {
+        "dialog": "模板记录清单"
+      }
+    },
+    "addDocument": {
+      "kind": "businessPicker",
+      "picker": {
+        "dialog": "文件清单"
+      }
+    },
+    "addDistribution": {
+      "label": "新增"
+    },
+    "distributionCopies": {
+      "label": "纸质分发数量"
+    },
+    "nextDistribution": {
+      "label": "是否加入下次分发",
+      "options": {
+        "Y": "是",
+        "N": "否"
+      }
+    },
+    "distributionDepartment": {
+      "kind": "department",
+      "label": "分发单位"
+    },
+    "saveDistribution": {
+      "label": "保存"
+    },
+    "distributionGrid": {
+      "kind": "table"
+    },
+    "departmentApprover": {
+      "kind": "member",
+      "label": "部门负责人"
+    },
+    "responsibleApprover": {
+      "kind": "member",
+      "label": "责任人"
+    },
+    "qaApprover": {
+      "kind": "member",
+      "label": "QA"
+    },
+    "submitReissue": {
+      "label": "发起"
+    },
+    "reissueInstance": {
+      "label": "实例号"
+    }
+  },
+  "checks": [
+    "reissueInput",
+    "reissueSettlement",
+    "workflowReceipt"
+  ]
+}

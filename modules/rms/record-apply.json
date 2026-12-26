@@ -1,0 +1,67 @@
+{
+  "scenario": "rms.record-apply",
+  "page": "recordApply",
+  "action": "M7eIkGdT",
+  "menu": [
+    "记录",
+    "记录使用申请",
+    "新增"
+  ],
+  "controls": {
+    "applyKey": {
+      "kind": "recordKey"
+    },
+    "recordReason": {
+      "label": "申请理由"
+    },
+    "addCombination": {
+      "kind": "businessPicker",
+      "picker": {
+        "dialog": "组合记录"
+      }
+    },
+    "recordGrid": {
+      "kind": "table"
+    },
+    "recordPurpose": {
+      "label": "用途"
+    },
+    "recordCopies": {
+      "label": "份数"
+    },
+    "recordPaper": {
+      "label": "纸张",
+      "options": {
+        "dustfree": "灭菌纸"
+      }
+    },
+    "recordRange": {
+      "label": "打印范围",
+      "options": {
+        "all": "全部"
+      }
+    },
+    "saveRecord": {
+      "label": "保存"
+    },
+    "departmentApprover": {
+      "kind": "member",
+      "label": "部门审核人"
+    },
+    "qaApprover": {
+      "kind": "member",
+      "label": "QA"
+    },
+    "submitRecordApply": {
+      "label": "发起"
+    },
+    "applyInstance": {
+      "label": "实例号"
+    }
+  },
+  "checks": [
+    "recordApplyDetails",
+    "recordApplyPages",
+    "workflowReceipt"
+  ]
+}

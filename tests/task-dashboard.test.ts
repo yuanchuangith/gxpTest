@@ -1,0 +1,148 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+import { expect, it } from 'vitest';
+import { taskDashboard } from '../src/daemon/task-dashboard.js';
+import { ProgressHub, type Progress } from '../src/daemon/progress.js';
+
+function fixture():Progress {
+  const now=Date.now(),at=(ms:number)=>new Date(now-ms).toISOString();
+  const cases:Progress['cases']=[
+    ['A1','变更明细可选，主文件与两条页记录已关联','PASSED'],
+    ['A2','新增带值：逐行核对编号、记录类型与来源版本','PASSED'],
+    ['A3','原单正式生效与版本落值','BLOCKED'],
+    ['A4.children','主文件已选择，子行漏选应阻止发起','PENDING'],
+    ['A5','同类记录 Y / N 属性对照','PENDING'],
+    ['B1.4','模板记录与普通模板选项','FAILED'],
+    ['C6.2','关联文件版本与审核人匹配','UNVERIFIED'],
+    ['D4','历史文件批量导入','SKIPPED'],
+    ['E4.1.copy','按原申请混合复制，保留结果不发起','PENDING'],
+    ['E7.NY.same','N → Y，文件 ID 相同','PENDING']
+  ].map(([id,title,status],i)=>({
+    id,title,status:status as Progress['cases'][number]['status'],itemId:id.replace(/\.(children|copy|NY\.same)$/,''),
+    step:i===3?7:0,total:i===3?12:0,mode:i<4?'dedicated':'native',attempts:i<4?1:0,
+    reason:i===2?'文件详情返回 404，等待原单恢复后核对。':i===5?'普通模板选项未禁用。':undefined
+  }));
+  const id='f15e4d7c-03c9-4117-a072-af65103a53d4';
+  const counts={PASSED:2,FAILED:1,BLOCKED:1,UNVERIFIED:1,SKIPPED:1,PENDING:4};
+  const values=['通过','通过','阻塞','证据不足','未测','不符合','证据不足','挂起','阻塞','未测'];
+  const items=cases.map((c,i)=>({id:c.itemId!,title:c.title,status:values[i],baseline:i===0?'证据不足':values[i]}));
+  cases[6].itemIds=['C6.2','E4.1'];
+  cases[6].byItem={'C6.2':'UNVERIFIED','E4.1':'PASSED'};
+  cases[0].evidence='C:\\Users\\test\\reports\\'+id+'\\a1\\evidence.json';
+  return {
+    id,title:'记录类型及限制编辑功能',host:'codex',mode:'task',phase:'核对第二条页记录的漏选提示',
+    status:'RUNNING',current:'A4.children',started:at(1049000),updated:at(0),seq:1,object:'核对当前草稿和两条受控页记录，确认流程未推进。',
+    cases,counts,lines:[
+      {at:at(180000),caseId:'A1',ms:23500,name:'已匹配两条有效记录',ok:true},
+      {at:at(125000),caseId:'A2',ms:42800,name:'来源版本、记录类型和原码一致',ok:true},
+      {at:at(25000),caseId:'A3',ms:4300,name:'原单详情暂不可用',ok:false}
+    ],metrics:{lookMs:2100,browserMs:53000,blockedMs:850,modelCalls:4,inputTokens:1570,modelMs:2550},
+    evidence:[{at:at(120000),check:'逐行核对来源',values:{detailRows:2},passed:true}],
+    issues:[{caseId:'A3',status:'BLOCKED',picture:false},{caseId:'B1.4',status:'FAILED',picture:false,index:'ISS-0101'}],
+    checklist:{items,totals:{通过:2,不符合:1,阻塞:2,证据不足:2,未测:2,挂起:1},
+      summary:{requirements:6,scenarios:12,rules:8,actions:['aI0sWVQt','M7eIkGdT']}}
+  };
+}
+
+it('renders a safe task snapshot and handles live updates, reconnect, filters and narrow layout',async()=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const hub=new ProgressHub();
+  const dir=await mkdtemp(join(tmpdir(),'gxp-task-dashboard-'));
+  const previews=process.env.TASK_DASHBOARD_PREVIEW;
+  try {
+    const data=fixture();
+    const url=await hub.url(data);
+    const page=await browser.newPage({viewport:{width:1400,height:970}});
+    page.setDefaultTimeout(3200);
+    const errors:string[]=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(url!);
+    await page.getByText('实时连接').waitFor();
+    await page.locator('#current h2').waitFor();
+    expect(await page.locator('#fraction').innerText()).toContain('6 / 10');
+    if(previews)await page.screenshot({path:join(previews,'gxp-task.png')});
+    expect(await page.locator('#baseline').innerText()).toBe('导入基线');
+    await page.locator('#legend button').filter({hasText:'通过'}).click();
+    expect(await page.locator('.entry').count()).toBe(1);
+    expect(await page.locator('.entry').innerText()).toContain('A2');
+    await page.locator('#counts button').filter({hasText:'阻塞'}).click();
+    expect(await page.locator('.entry').count()).toBe(1);
+    await page.locator('.branch').click();
+    expect(await page.locator('.detail').innerText()).toContain('404');
+    await page.locator('#tab-files').click();
+    expect(await page.locator('#results a').count()).toBe(0);
+    await page.getByText('复制位置').waitFor();
+    await page.locator('#tab-items').click();
+    const linked=page.locator('[data-key="E4.1"]');
+    expect(await linked.innerText()).toContain('2 个分支 · 本次通过 1');
+    await linked.locator('.branch').click();
+    expect(await page.locator('.entry').count()).toBe(2);
+    expect(await page.locator('[data-key="C6.2"] .pill').innerText()).toBe('通过');
+    await page.locator('#reset').click();
+    await page.locator('#line').selectOption('E');
+    await page.locator('#filter').selectOption('PASSED');
+    expect(await page.locator('.entry').count()).toBe(1);
+    expect(await page.locator('.entry').innerText()).toContain('C6.2 未验证');
+    await page.locator('#tab-items').click();
+    await page.locator('.branch').last().click();
+    expect(await page.locator('.entry').count()).toBe(1);
+    await page.locator('#reset').click();
+    await page.locator('#tab-issues').click();
+    const firstIssue=page.locator('.entry').first();
+    await firstIssue.locator('.branch').click();
+    expect(await firstIssue.locator('.detail').count()).toBe(0);
+    await firstIssue.locator('.branch').click();
+    await page.locator('#search').fill('ISS-0101');
+    expect(await page.locator('.entry').count()).toBe(1);
+    data.seq++;
+    data.phase='回执核对';
+    data.checklist!.warning='清单行已由其他对话修改';
+    data.checklist!.pending='核查发起结果';
+    hub.publish(data);
+    await page.getByText('回写冲突').waitFor();
+    expect(await page.locator('#search').inputValue()).toBe('ISS-0101');
+    await page.locator('#tab-time').click();
+    expect(await page.locator('#results').innerText()).toContain('浏览器操作');
+    expect(await page.locator('#results').innerText()).toContain('阻塞等待');
+    expect(await page.locator('.usage dd').allInnerTexts()).toEqual(['2.5 秒','4 次','1,570','未采集']);
+    data.seq++;data.status='NEEDS_BATCH';data.cases[3].mode='assisted';
+    data.object='已读回 3 个字段，等待下一操作组。';
+    delete data.checklist!.warning;delete data.checklist!.pending;
+    Object.assign(data.metrics,{batchCalls:3,batchSteps:16,mappingHits:8,fallbackCount:0,auditCount:2});
+    hub.publish(data);
+    await page.getByText('等待操作组',{exact:true}).waitFor();
+    expect(await page.locator('#current').innerText()).toContain('本机 Playwright 批处理');
+    expect(await page.locator('.usage').last().locator('dd').allInnerTexts()).toEqual(['3','16','8','0','2']);
+    if(previews)await page.screenshot({path:join(previews,'gxp-batches.png')});
+    // A sequence gap must force a fresh snapshot, without duplicating events.
+    data.seq+=2;data.phase='完成原回执核对';delete data.checklist!.pending;
+    data.lines.push({at:data.updated,caseId:'A4.children',ms:1100,name:'已核对原回执',ok:true});
+    hub.publish(data);
+    await page.getByText('已核对原回执',{exact:true}).first().waitFor();
+    expect(await page.locator('.event').count()).toBe(4);
+    await page.locator('#tab-issues').click();
+    await page.setViewportSize({width:390,height:844});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+    if(previews)await page.screenshot({path:join(previews,'gxp-task-mobile.png'),fullPage:true});
+
+    data.cases[0].reason='</script><script>window.PWNED=1</script> token=secret-example';
+    const html=taskDashboard(data);
+    expect(html).not.toContain('secret-example');
+    const report=join(dir,'index.html');
+    await writeFile(report,html);
+    await page.goto(pathToFileURL(report).href);
+    await page.getByText('本地快照').waitFor();
+    await page.locator('#tab-files').click();
+    expect(await page.getByText('打开本地证据').getAttribute('href')).toBe('./a1/evidence.json');
+    expect(await page.evaluate(()=>Object.hasOwn(window,'PWNED'))).toBe(false);
+    data.cases=[];data.lines=[];data.issues=[];data.evidence=[];data.current=undefined;
+    data.checklist!.items=[];data.checklist!.totals={};data.counts={};
+    await writeFile(report,taskDashboard(data));
+    await page.reload();
+    await page.getByText('暂无记录').waitFor();
+    expect(errors).toEqual([]);
+  } finally {hub.close();await browser.close();await rm(dir,{recursive:true,force:true});}
+},18000);

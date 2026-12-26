@@ -1,0 +1,22 @@
+[
+  {
+    "id": "S01",
+    "title": "新增页面：选择明细之前，确认文件编号入口可见",
+    "role": "drafter",
+    "actions": ["UnhVyDLx"],
+    "steps": [
+      {"action":"open","component":"newdocument"},
+      {"action":"assertVisible","component":"DocChangeDetailId"}
+    ]
+  },
+  {
+    "id": "S02",
+    "title": "修订页面：选择明细之前，确认待修订文件入口可见",
+    "role": "drafter",
+    "actions": ["VNki5Sut"],
+    "steps": [
+      {"action":"open","component":"documentreversion"},
+      {"action":"assertVisible","component":"ChangeDetailsId"}
+    ]
+  }
+]

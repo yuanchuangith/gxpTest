@@ -1,0 +1,7 @@
+{
+  "kind": "department",
+  "dialog": "成员选择",
+  "confirm": "确定",
+  "key": "完整组织路径",
+  "ready": "回显与完整路径一致"
+}

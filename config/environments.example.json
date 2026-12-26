@@ -1,0 +1,232 @@
+{
+  "environment": "cpm-test",
+  "isolated": true,
+  "recipients": [],
+  "browser": {
+    "baseUrl": "http://cpm.gxp2.com/",
+    "allowedOrigins": [
+      "http://cpm.gxp2.com"
+    ],
+    "fixtureDir": "./fixtures",
+    "orgName": "@login",
+    "identitySelector": ".inbiz-PersonalInfo-simpleview-name",
+    "orgHoverSelector": ".inbiz-PersonalInfo-simpleview-infobox",
+    "orgSelector": ".inbiz-PersonalInfo-Popover .simpleview-ul > .simpleview-li:first-child > div:first-child",
+    "pages": {
+      "home": "/"
+    },
+    "components": {
+      "FormType": {
+        "options": {
+          "pageRecord": "页记录",
+          "template": "模板",
+          "templateRecord": "模板记录"
+        }
+      },
+      "allow_extend_edit": {
+        "options": {
+          "Y": "是",
+          "N": "否"
+        }
+      },
+      "fileMenu": {
+        "kind": "menuItem",
+        "scope": ".pageContainer_top",
+        "label": "文件"
+      },
+      "openChange": {
+        "kind": "openForm",
+        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "label": "变更"
+      },
+      "openNew": {
+        "kind": "openForm",
+        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "label": "新增"
+      },
+      "changeTitle": {
+        "kind": "text",
+        "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+        "selector": "textarea[data-component-key='ChangeReason'],[data-component-key='ChangeReason'] textarea"
+      },
+      "addChangeDetail": {
+        "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+        "selector": "[data-component-key='DcoumentInfoList'] button:not(tbody *)"
+      },
+      "changeType": {
+        "selector": "[data-component-key='ReviewType']",
+        "options": {
+          "fileAddition": "文件新增",
+          "fileRevision": "文件修订"
+        },
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "changeFileName": {
+        "selector": "[data-component-key='FileName']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeEnglishName": {
+        "selector": "[data-component-key='EnglishName']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeContent": {
+        "kind": "text",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "selector": "textarea[data-component-key='ChangeContent'],[data-component-key='ChangeContent'] textarea"
+      },
+      "changeFileCode": {
+        "selector": "[data-component-key='FileCode']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible",
+        "kind": "text"
+      },
+      "changeStrategy": {
+        "selector": "[data-component-key='FileCodeStrategyId']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "changeFileType": {
+        "selector": "[data-component-key='FileTypeId']",
+        "scope": "[class~=\"pageContainer_xinzengwenjianbiangeng\"]:visible,[class*=\"pageContainer_xinzengwenjianbiangeng--\"]:visible"
+      },
+      "DocChangeDetailId": {
+        "kind": "filePicker",
+        "label": "文件编号"
+      },
+      "ChangeDetailsId": {
+        "kind": "filePicker",
+        "label": "待修订文件"
+      },
+      "fileCode": {
+        "selector": "[data-component-key='FileCode']"
+      },
+      "IsForm": {
+        "options": {
+          "0": "否",
+          "1": "是"
+        }
+      },
+      "mainUpload": {
+        "selector": "[data-component-key='File']"
+      }
+    },
+    "timeoutMs": 10000,
+    "channel": "chrome",
+    "headless": false,
+    "roles": {
+      "drafter": {
+        "account": "drafter",
+        "identity": "@login"
+      },
+      "departmentReviewer": {
+        "account": "departmentReviewer",
+        "identity": "@login"
+      },
+      "relatedReviewer": {
+        "account": "relatedReviewer",
+        "identity": "@login"
+      },
+      "qaReviewer": {
+        "account": "qaReviewer",
+        "identity": "@login"
+      },
+      "approver": {
+        "account": "approver",
+        "identity": "@login"
+      },
+      "trainingReviewer": {
+        "account": "trainingReviewer",
+        "identity": "@login"
+      },
+      "qaConfirm": {
+        "account": "qaConfirm",
+        "identity": "@login"
+      },
+      "effectiveConfirm": {
+        "account": "effectiveConfirm",
+        "identity": "@login"
+      }
+    }
+  },
+  "look": {
+    "root": "../look",
+    "projectId": "@configure",
+    "appId": "@configure",
+    "orgId": "@login",
+    "timeoutMs": 25000,
+    "checks": {}
+  },
+  "workflow": {
+    "change": {
+      "nodes": {},
+      "completed": "completed",
+      "active": [
+        "inprocess"
+      ],
+      "timeoutMs": 120000
+    },
+    "new": {
+      "nodes": {},
+      "completed": "completed",
+      "active": [
+        "inprocess"
+      ],
+      "timeoutMs": 120000
+    },
+    "revision": {
+      "nodes": {},
+      "completed": "completed",
+      "active": [
+        "inprocess"
+      ],
+      "timeoutMs": 120000
+    }
+  },
+  "vars": {
+    "mainFile": "UAT-记录类型-SOP-01.docx",
+    "childYFile": "UAT-页记录-Y-01.docx",
+    "childNFile": "UAT-页记录-N-01.docx",
+    "pageLevels": "",
+    "pageDefault": "",
+    "pageLevel": "",
+    "newType": "fileAddition",
+    "revisionType": "fileRevision",
+    "fileType": "",
+    "missingSelectionMessage": "",
+    "missingUpgradeMessage": "",
+    "mainRevisionFile": "",
+    "childRevisionFile": "",
+    "fileCodeStrategy": ""
+  },
+  "extraFields": {},
+  "navigation": {
+    "wenjianbiangengliucheng": [
+      {
+        "action": "click",
+        "component": "fileMenu"
+      },
+      {
+        "action": "click",
+        "component": "openChange"
+      },
+      {
+        "action": "wait",
+        "component": "changeTitle"
+      }
+    ],
+    "newdocument": [
+      {
+        "action": "click",
+        "component": "fileMenu"
+      },
+      {
+        "action": "click",
+        "component": "openNew"
+      },
+      {
+        "action": "wait",
+        "component": "DocChangeDetailId"
+      }
+    ]
+  }
+}

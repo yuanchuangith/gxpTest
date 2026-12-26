@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "gxp-test": {
+      "command": "node",
+      "env": { "CPMTEST_HOST": "codex" },
+      "args": [
+        "./scripts/start_mcp.mjs"
+      ],
+      "cwd": "."
+    }
+  }
+}

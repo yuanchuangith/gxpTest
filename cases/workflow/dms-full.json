@@ -1,0 +1,323 @@
+[
+  {
+    "id": "T01",
+    "title": "新增变更：创建受控主记录明细并审批，取得本批次可选明细",
+    "role": "drafter",
+    "actions": ["05ZVx0Cy","AggCsXzX","FfpapRdE","FuVIZrQG"],
+    "steps": [
+      {"action":"open","component":"wenjianbiangengliucheng"},
+      {"action":"assertEmpty","component":"changeTitle"},
+      {"action":"fill","component":"changeTitle","value":"{{batch}}-新增"},
+      {"action":"click","component":"addChangeDetail","write":"create","guards":[{"component":"changeTitle","value":"{{batch}}-新增"}]},
+      {"action":"select","component":"changeType","value":"{{newType}}"},
+      {"action":"fill","component":"changeFileName","value":"{{batch}}-主记录"},
+      {"action":"fill","component":"changeEnglishName","value":"{{batch}}-Main"},
+      {"action":"select","component":"changeStrategy","value":"{{fileCodeStrategy}}"},
+      {"action":"fill","component":"changeFileCode","value":"{{batch}}-M"},
+      {"action":"select","component":"changeIsForm","value":"Y"},
+      {"action":"select","component":"changeFileType","value":"{{fileType}}"},
+      {"action":"click","component":"addChangeChild","write":"create","guards":[{"component":"changeFileName","value":"{{batch}}-主记录"}]},
+      {"action":"fill","component":"changeChildName","value":"{{batch}}-子记录Y"},
+      {"action":"fill","component":"changeChildEnglishName","value":"{{batch}}-ChildY"},
+      {"action":"fill","component":"changeChildCode","value":"{{batch}}-Y"},
+      {"action":"select","component":"changeChildType","value":"pageRecord"},
+      {"action":"select","component":"changeChildLevel","value":"{{pageLevel}}"},
+      {"action":"click","component":"saveChangeChild","write":"save","guards":[{"component":"changeChildName","value":"{{batch}}-子记录Y"}]},
+      {"action":"assertMessage","component":"changeFormList","value":"{{batch}}-子记录Y"},
+      {"action":"click","component":"addChangeChild","write":"create","guards":[{"component":"changeFileName","value":"{{batch}}-主记录"}]},
+      {"action":"fill","component":"changeChildName","value":"{{batch}}-子记录N"},
+      {"action":"fill","component":"changeChildEnglishName","value":"{{batch}}-ChildN"},
+      {"action":"fill","component":"changeChildCode","value":"{{batch}}-N"},
+      {"action":"select","component":"changeChildType","value":"pageRecord"},
+      {"action":"select","component":"changeChildLevel","value":"{{pageLevel}}"},
+      {"action":"click","component":"saveChangeChild","write":"save","guards":[{"component":"changeChildName","value":"{{batch}}-子记录N"}]},
+      {"action":"assertMessage","component":"changeFormList","value":"{{batch}}-子记录N"},
+      {"action":"click","component":"saveChangeDetail","write":"save","guards":[{"component":"changeTitle","value":"{{batch}}-新增"}]},
+      {"action":"click","component":"saveChange","write":"save","guards":[{"component":"changeTitle","value":"{{batch}}-新增"}]},
+      {"action":"capture","component":"changeRecordId","saveAs":"changeNewRecordId"},
+      {"action":"click","component":"submitChange","write":"submit","guards":[{"component":"changeRecordId","value":"{{changeNewRecordId}}"}]},
+      {"action":"capture","component":"submittedInstance","saveAs":"changeNewInstance"},
+      {"action":"workflow","flow":"change","instance":"changeNewInstance"},
+      {"action":"db","check":"changeNewCompleted"}
+    ]
+  },
+  {
+    "id": "T02",
+    "title": "文件新增：精确选择本轮变更明细，核对受控文件编号",
+    "role": "drafter",
+    "actions": ["UnhVyDLx","x3QippJQ"],
+    "dependsOn": ["T01"],
+    "steps": [
+      {"action":"open","component":"newdocument"},
+      {"action":"select","component":"DocChangeDetailId","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"IsForm","value":"1"}
+    ]
+  },
+  {
+    "id": "T03",
+    "title": "新增页记录不默认否，空白适用字段可选",
+    "role": "drafter",
+    "actions": ["UnhVyDLx"],
+    "dependsOn": ["T02"],
+    "steps": [
+      {"action":"select","component":"FormType","value":"pageRecord"},
+      {"action":"assertVisible","component":"allow_extend_edit"},
+      {"action":"assertEmpty","component":"allow_extend_edit"}
+    ]
+  },
+  {
+    "id": "T04",
+    "title": "页记录 Y → 模板记录仍为 Y → 普通模板隐藏清值 → 切回待选",
+    "role": "drafter",
+    "actions": ["UnhVyDLx"],
+    "dependsOn": ["T03"],
+    "steps": [
+      {"action":"select","component":"allow_extend_edit","value":"Y"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"Y"},
+      {"action":"select","component":"FormType","value":"templateRecord"},
+      {"action":"assertVisible","component":"allow_extend_edit"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"Y"},
+      {"action":"select","component":"FormType","value":"template"},
+      {"action":"assertHidden","component":"allow_extend_edit"},
+      {"action":"assertEmpty","component":"allow_extend_edit"},
+      {"action":"select","component":"FormType","value":"pageRecord"},
+      {"action":"assertVisible","component":"allow_extend_edit"},
+      {"action":"assertEmpty","component":"allow_extend_edit"}
+    ]
+  },
+  {
+    "id": "T05",
+    "title": "页记录等级：按机构配置核对选项顺序及默认值",
+    "role": "drafter",
+    "actions": ["UnhVyDLx"],
+    "dependsOn": ["T04"],
+    "steps": [
+      {"action":"assertOptions","component":"RiskLevel","value":"{{pageLevels}}"},
+      {"action":"assertValue","component":"RiskLevel","value":"{{pageDefault}}"},
+      {"action":"select","component":"RiskLevel","value":"{{pageLevel}}"}
+    ]
+  },
+  {
+    "id": "T06",
+    "title": "空白可暂存和重开；漏选阻止发起，保留本单",
+    "role": "drafter",
+    "actions": ["UnhVyDLx","aI0sWVQt"],
+    "dependsOn": ["T05"],
+    "steps": [
+      {"action":"upload","component":"mainUpload","value":"{{mainFile}}","write":"upload","guards":[{"component":"fileCode","value":"{{newFileCode}}"}]},
+      {"action":"click","component":"saveNew","write":"save","guards":[{"component":"fileCode","value":"{{newFileCode}}"}]},
+      {"action":"capture","component":"recordId","saveAs":"newRecordId"},
+      {"action":"open","component":"draftList"},
+      {"action":"selectRow","component":"draftTable","value":"{{newRecordId}}"},
+      {"action":"click","component":"draftOpen"},
+      {"action":"assertValue","component":"recordId","value":"{{newRecordId}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertEmpty","component":"allow_extend_edit"},
+      {"action":"click","component":"submitNew","write":"submit","guards":[{"component":"recordId","value":"{{newRecordId}}"}]},
+      {"action":"assertMessage","component":"validationMessage","value":"{{missingSelectionMessage}}"},
+      {"action":"assertValue","component":"recordId","value":"{{newRecordId}}"},
+      {"action":"assertVisible","component":"submitNew"}
+    ]
+  },
+  {
+    "id": "T07",
+    "title": "主记录 N，甲 Y 乙 N，核对三份记录各自暂存值",
+    "role": "drafter",
+    "actions": ["P8SLZAeQ","CdeJBste","T59xSe8b"],
+    "dependsOn": ["T06"],
+    "steps": [
+      {"action":"select","component":"allow_extend_edit","value":"N"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"N"},
+      {"action":"selectRow","component":"formList","value":"{{batch}}-子记录Y"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childName","value":"{{batch}}-子记录Y"},
+      {"action":"assertValue","component":"childType","value":"pageRecord"},
+      {"action":"select","component":"childLevel","value":"{{pageLevel}}"},
+      {"action":"assertEmpty","component":"childEdit"},
+      {"action":"select","component":"childEdit","value":"Y"},
+      {"action":"assertValue","component":"childEdit","value":"Y"},
+      {"action":"upload","component":"childUpload","value":"{{childYFile}}","write":"upload","guards":[{"component":"childName","value":"{{batch}}-子记录Y"}]},
+      {"action":"click","component":"saveChild","write":"save","guards":[{"component":"childName","value":"{{batch}}-子记录Y"}]},
+      {"action":"assertMessage","component":"formList","value":"{{batch}}-子记录Y"},
+      {"action":"selectRow","component":"formList","value":"{{batch}}-子记录N"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childName","value":"{{batch}}-子记录N"},
+      {"action":"assertValue","component":"childType","value":"pageRecord"},
+      {"action":"select","component":"childLevel","value":"{{pageLevel}}"},
+      {"action":"assertEmpty","component":"childEdit"},
+      {"action":"select","component":"childEdit","value":"N"},
+      {"action":"assertValue","component":"childEdit","value":"N"},
+      {"action":"upload","component":"childUpload","value":"{{childNFile}}","write":"upload","guards":[{"component":"childName","value":"{{batch}}-子记录N"}]},
+      {"action":"click","component":"saveChild","write":"save","guards":[{"component":"childName","value":"{{batch}}-子记录N"}]},
+      {"action":"assertMessage","component":"formList","value":"{{batch}}-子记录N"},
+      {"action":"click","component":"saveNew","write":"save","guards":[{"component":"recordId","value":"{{newRecordId}}"}]},
+      {"action":"db","check":"newDraft"}
+    ]
+  },
+  {
+    "id": "T08",
+    "title": "重开受控主文件，验证显式 N 未被初始化清空",
+    "role": "drafter",
+    "actions": ["UnhVyDLx","x3QippJQ"],
+    "dependsOn": ["T07"],
+    "steps": [
+      {"action":"open","component":"draftList"},
+      {"action":"selectRow","component":"draftTable","value":"{{newRecordId}}"},
+      {"action":"click","component":"draftOpen"},
+      {"action":"assertValue","component":"recordId","value":"{{newRecordId}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"FormType","value":"pageRecord"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"N"}
+    ]
+  },
+  {
+    "id": "T10",
+    "title": "在本单实际打开主文件预览，等待正文加载",
+    "role": "drafter",
+    "actions": ["CaLP0732"],
+    "dependsOn": ["T08"],
+    "steps": [
+      {"action":"assertValue","component":"recordId","value":"{{newRecordId}}"},
+      {"action":"preview","component":"previewMain","guards":[{"component":"recordId","value":"{{newRecordId}}"}]}
+    ]
+  },
+  {
+    "id": "T09",
+    "title": "发起新增；审批按待办预览，QA 校验只读",
+    "role": "drafter",
+    "actions": ["UnhVyDLx","aI0sWVQt","P8SLZAeQ","K0wCbVct"],
+    "dependsOn": ["T10"],
+    "steps": [
+      {"action":"click","component":"submitNew","write":"submit","guards":[{"component":"recordId","value":"{{newRecordId}}"}]},
+      {"action":"capture","component":"submittedInstance","saveAs":"newInstance"},
+      {"action":"workflow","flow":"new","instance":"newInstance"}
+    ]
+  },
+  {
+    "id": "T11",
+    "title": "新增生效：核对正式主文件及每条明细属性、版本和正文",
+    "role": "drafter",
+    "actions": ["RdnrbHhJ"],
+    "dependsOn": ["T09"],
+    "steps": [
+      {"action":"db","check":"newEffective"}
+    ]
+  },
+  {
+    "id": "T12",
+    "title": "创建修订变更并审批，选择刚生效的精确版本",
+    "role": "drafter",
+    "actions": ["05ZVx0Cy","AggCsXzX","FfpapRdE","FuVIZrQG","VNki5Sut","cmhMQ2ss"],
+    "dependsOn": ["T11"],
+    "steps": [
+      {"action":"open","component":"wenjianbiangengliucheng"},
+      {"action":"assertEmpty","component":"changeTitle"},
+      {"action":"fill","component":"changeTitle","value":"{{batch}}-修订"},
+      {"action":"click","component":"addChangeDetail","write":"create","guards":[{"component":"changeTitle","value":"{{batch}}-修订"}]},
+      {"action":"select","component":"changeType","value":"{{revisionType}}"},
+      {"action":"click","component":"pickEffective"},
+      {"action":"selectRow","component":"effectiveTable","value":"{{newDocumentId}}"},
+      {"action":"click","component":"confirmEffective"},
+      {"action":"assertValue","component":"sourceVersion","value":"{{newVersion}}"},
+      {"action":"assertValue","component":"sourceCode","value":"{{newFileCode}}"},
+      {"action":"click","component":"saveChangeDetail","write":"save","guards":[{"component":"changeTitle","value":"{{batch}}-修订"}]},
+      {"action":"click","component":"saveChange","write":"save","guards":[{"component":"changeTitle","value":"{{batch}}-修订"}]},
+      {"action":"capture","component":"changeRecordId","saveAs":"changeRevisionRecordId"},
+      {"action":"click","component":"submitChange","write":"submit","guards":[{"component":"changeRecordId","value":"{{changeRevisionRecordId}}"}]},
+      {"action":"capture","component":"submittedInstance","saveAs":"changeRevisionInstance"},
+      {"action":"workflow","flow":"change","instance":"changeRevisionInstance"},
+      {"action":"db","check":"changeRevisionCompleted"},
+      {"action":"open","component":"documentreversion"},
+      {"action":"select","component":"ChangeDetailsId","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"N"}
+    ]
+  },
+  {
+    "id": "T13",
+    "title": "核对来源甲 Y 和乙 N，切换编辑对象后乙改为 Y",
+    "role": "drafter",
+    "actions": ["VNki5Sut","cmhMQ2ss","illYsfrL","CdeJBste"],
+    "dependsOn": ["T12"],
+    "steps": [
+      {"action":"selectRow","component":"revisionFormList","value":"{{newChildYCode}}"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childCode","value":"{{newChildYCode}}"},
+      {"action":"assertValue","component":"childEdit","value":"Y"},
+      {"action":"click","component":"closeChild"},
+      {"action":"selectRow","component":"revisionFormList","value":"{{newChildNCode}}"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childCode","value":"{{newChildNCode}}"},
+      {"action":"assertValue","component":"childEdit","value":"N"},
+      {"action":"select","component":"childEdit","value":"Y"},
+      {"action":"assertValue","component":"childEdit","value":"Y"}
+    ]
+  },
+  {
+    "id": "T14",
+    "title": "乙 N→Y：未升版本行应拦截，更新本行正文后保存并核对同源重开",
+    "role": "drafter",
+    "actions": ["T59xSe8b","1wq5UJlC","cmhMQ2ss","CdeJBste"],
+    "dependsOn": ["T13"],
+    "steps": [
+      {"action":"click","component":"saveChild","write":"save","guards":[{"component":"childCode","value":"{{newChildNCode}}"}]},
+      {"action":"assertMessage","component":"validationMessage","value":"{{missingUpgradeMessage}}"},
+      {"action":"assertValue","component":"childCode","value":"{{newChildNCode}}"},
+      {"action":"upload","component":"childUpload","value":"{{childRevisionFile}}","write":"upload","guards":[{"component":"childCode","value":"{{newChildNCode}}"}]},
+      {"action":"assertValue","component":"childEdit","value":"Y"},
+      {"action":"click","component":"saveChild","write":"save","guards":[{"component":"childCode","value":"{{newChildNCode}}"}]},
+      {"action":"upload","component":"revisionMainUpload","value":"{{mainRevisionFile}}","write":"upload","guards":[{"component":"fileCode","value":"{{newFileCode}}"}]},
+      {"action":"click","component":"saveRevision","write":"save","guards":[{"component":"fileCode","value":"{{newFileCode}}"}]},
+      {"action":"capture","component":"recordId","saveAs":"revisionRecordId"},
+      {"action":"db","check":"revisionDraft"},
+      {"action":"open","component":"draftList"},
+      {"action":"selectRow","component":"draftTable","value":"{{revisionRecordId}}"},
+      {"action":"click","component":"draftOpen"},
+      {"action":"assertValue","component":"recordId","value":"{{revisionRecordId}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"N"},
+      {"action":"selectRow","component":"revisionFormList","value":"{{newChildNCode}}"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childCode","value":"{{newChildNCode}}"},
+      {"action":"assertValue","component":"childEdit","value":"Y"},
+      {"action":"click","component":"closeChild"}
+    ]
+  },
+  {
+    "id": "T15",
+    "title": "修订部门审核退回一次，重开核对乙 Y 并重提，按待办完成审批",
+    "role": "drafter",
+    "actions": ["1wq5UJlC","VNki5Sut","vA5jV8BJ","K0wCbVct"],
+    "dependsOn": ["T14"],
+    "steps": [
+      {"action":"click","component":"submitRevision","write":"submit","guards":[{"component":"recordId","value":"{{revisionRecordId}}"}]},
+      {"action":"capture","component":"submittedInstance","saveAs":"revisionInstance"},
+      {"action":"workflow","flow":"revision","instance":"revisionInstance","returnAt":"departmentReviewer"},
+      {"action":"open","component":"returnedList"},
+      {"action":"selectRow","component":"returnedTable","value":"{{revisionRecordId}}"},
+      {"action":"click","component":"returnedOpen"},
+      {"action":"assertValue","component":"recordId","value":"{{revisionRecordId}}"},
+      {"action":"assertValue","component":"fileCode","value":"{{newFileCode}}"},
+      {"action":"assertValue","component":"allow_extend_edit","value":"N"},
+      {"action":"selectRow","component":"revisionFormList","value":"{{newChildNCode}}"},
+      {"action":"click","component":"editChild"},
+      {"action":"assertValue","component":"childCode","value":"{{newChildNCode}}"},
+      {"action":"assertValue","component":"childEdit","value":"Y"},
+      {"action":"click","component":"closeChild"},
+      {"action":"click","component":"submitRevision","write":"submit","guards":[{"component":"recordId","value":"{{revisionRecordId}}"}]},
+      {"action":"assertValue","component":"submittedInstance","value":"{{revisionInstance}}"},
+      {"action":"workflow","flow":"revision","instance":"revisionInstance"}
+    ]
+  },
+  {
+    "id": "T16",
+    "title": "修订生效：主文件与乙生成新版、甲不升版，旧文件属性不变",
+    "role": "drafter",
+    "actions": ["RdnrbHhJ"],
+    "dependsOn": ["T15"],
+    "steps": [
+      {"action":"db","check":"revisionEffective"}
+    ]
+  }
+]

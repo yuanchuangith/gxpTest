@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+*.local.json
+.env
+*.log
+*.tsbuildinfo
+.vitest/

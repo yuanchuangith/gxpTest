@@ -1,0 +1,86 @@
+{
+  "roles": {
+    "drafter": {
+      "account": "drafter",
+      "identity": "@login"
+    },
+    "departmentReviewer": {
+      "account": "departmentReviewer",
+      "identity": "@login"
+    },
+    "relatedReviewer": {
+      "account": "relatedReviewer",
+      "identity": "@login"
+    },
+    "qaReviewer": {
+      "account": "qaReviewer",
+      "identity": "@login"
+    },
+    "approver": {
+      "account": "approver",
+      "identity": "@login"
+    },
+    "trainingReviewer": {
+      "account": "trainingReviewer",
+      "identity": "@login"
+    },
+    "qaConfirm": {
+      "account": "qaConfirm",
+      "identity": "@login"
+    },
+    "effectiveConfirm": {
+      "account": "effectiveConfirm",
+      "identity": "@login"
+    }
+  },
+  "nodes": {
+    "review": {
+      "roles": [
+        "departmentReviewer"
+      ],
+      "preview": "mainPreview"
+    },
+    "deptreview": {
+      "roles": [
+        "departmentReviewer"
+      ],
+      "preview": "mainPreview"
+    },
+    "relatedeptreview": {
+      "roles": [
+        "relatedReviewer"
+      ],
+      "preview": "mainPreview"
+    },
+    "QAreview": {
+      "roles": [
+        "qaReviewer"
+      ],
+      "preview": "mainPreview",
+      "readOnly": [
+        "allow_extend_edit"
+      ]
+    },
+    "approve": {
+      "roles": [
+        "approver"
+      ],
+      "preview": "mainPreview"
+    },
+    "training": {
+      "roles": [
+        "trainingReviewer"
+      ]
+    },
+    "QAConfirm": {
+      "roles": [
+        "qaConfirm"
+      ]
+    },
+    "lastTask": {
+      "roles": [
+        "effectiveConfirm"
+      ]
+    }
+  }
+}

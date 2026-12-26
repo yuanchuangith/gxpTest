@@ -1,0 +1,9 @@
+{
+  "kind": "table",
+  "row": "tbody tr,[role=row]",
+  "tools": "[aria-label=\"setting\"]",
+  "edit": "编辑",
+  "choose": "选择",
+  "key": "业务编号及版本",
+  "ready": "保存后回读行，按本批业务键核库"
+}

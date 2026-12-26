@@ -1,0 +1,33 @@
+{
+  "action": "M7eIkGdT",
+  "title": "记录使用申请 · 三态组合与未编辑副本",
+  "entry": "recordApply",
+  "flow": "recordApply",
+  "steps": [
+    {
+      "action": "assertEmpty",
+      "component": "recordReason"
+    },
+    {
+      "action": "fill",
+      "component": "recordReason",
+      "value": "{{batch}} 组合记录验收"
+    },
+    {
+      "action": "capture",
+      "component": "applyKey",
+      "saveAs": "sourceId"
+    },
+    {
+      "action": "db",
+      "check": "recordBaseline"
+    }
+  ],
+  "matrix": [
+    "departmentApprover",
+    "qaApprover"
+  ],
+  "submit": "submitRecordApply",
+  "instance": "applyInstance",
+  "settle": "recordApplyPages"
+}

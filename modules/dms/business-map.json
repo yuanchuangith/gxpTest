@@ -1,0 +1,486 @@
+{
+  "version": 2,
+  "module": "dms",
+  "name": "GXP 文档与模板记录管理 (DMS)",
+  "description": "覆盖外来文件、文件变更、文件新增、文件修订、生效记录清单、模板记录申请与记录收发平衡的完整业务流转地图与前置数据依赖",
+  "pages": {
+    "wenjianbiangengliucheng": {
+      "route": "wenjianbiangengliucheng",
+      "smoke": { "nodeId": "dms.doc_change_new", "marker": "changeTitle", "action": "05ZVx0Cy" },
+      "title": "文件变更申请",
+      "menuPath": [
+        { "action": "click", "component": "fileMenu" },
+        { "action": "click", "label": "变更", "scope": ".pageContainer_yishengxiaowenjian" },
+        { "action": "wait", "component": "changeTitle" }
+      ],
+      "components": {
+        "changeTitle": {
+          "key": "ChangeReason",
+          "label": "变更原因",
+          "type": "textarea",
+          "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+          "selector": "textarea[data-component-key='ChangeReason'],[data-component-key='ChangeReason'] textarea"
+        },
+        "addChangeDetail": {
+          "key": "DcoumentInfoList",
+          "label": "新增变更明细",
+          "type": "button",
+          "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible",
+          "selector": "[data-component-key='DcoumentInfoList'] button:not(tbody *)"
+        }
+      },
+      "actions": [
+        { "code": "05ZVx0Cy", "name": "文件变更表单初始化", "publicActions": [] },
+        { "code": "AggCsXzX", "name": "文件变更保存", "publicActions": [] },
+        { "code": "FfpapRdE", "name": "文件变更提交", "publicActions": [] }
+      ],
+      "source": "curated"
+    },
+    "newdocument": {
+      "route": "newdocument",
+      "smoke": { "nodeId": "dms.doc_new", "marker": "DocChangeDetailId", "action": "UnhVyDLx" },
+      "title": "文件新增申请",
+      "menuPath": [
+        { "action": "click", "component": "fileMenu" },
+        { "action": "click", "component": "openNew" }
+      ],
+      "components": {
+        "DocChangeDetailId": { "key": "DocChangeDetailId", "label": "文件编号", "type": "filePicker" },
+        "fileCode": { "key": "FileCode", "label": "文件编号", "type": "text", "selector": "[data-component-key='FileCode']" },
+        "FormType": {
+          "key": "FormType",
+          "label": "记录类型",
+          "type": "select",
+          "options": {
+            "pageRecord": "页记录",
+            "templateRecord": "模板记录",
+            "template": "模板",
+            "documentRecord": "成册记录"
+          }
+        },
+        "allow_extend_edit": {
+          "key": "allow_extend_edit",
+          "label": "允许扩展编辑",
+          "type": "select",
+          "options": { "Y": "是", "N": "否" }
+        }
+      },
+      "actions": [
+        { "code": "UnhVyDLx", "name": "文件新增表单联动", "publicActions": [] },
+        { "code": "aI0sWVQt", "name": "文件新增提交校验", "publicActions": [] },
+        { "code": "RdnrbHhJ", "name": "文件生效落库", "publicActions": [] }
+      ],
+      "source": "curated"
+    },
+    "documentreversion": {
+      "route": "documentreversion",
+      "smoke": { "nodeId": "dms.doc_revision", "marker": "ChangeDetailsId", "action": "VNki5Sut" },
+      "title": "文件修订申请",
+      "menuPath": [],
+      "components": {
+        "ChangeDetailsId": { "key": "ChangeDetailsId", "label": "待修订文件", "type": "filePicker" }
+      },
+      "actions": [
+        { "code": "VNki5Sut", "name": "文件修订初始化", "publicActions": [] },
+        { "code": "1wq5UJlC", "name": "文件修订提交校验", "publicActions": [] }
+      ],
+      "source": "curated"
+    },
+    "mobanwenjianshenqingliucheng": {
+      "route": "mobanwenjianshenqingliucheng",
+      "smoke": { "nodeId": "dms.template_record_apply", "marker": "TemplateRecord", "action": "YzgsRgjI" },
+      "title": "模板记录申请流程",
+      "menuPath": [
+        { "action": "click", "component": "fileMenu" },
+        { "action": "click", "label": "生效记录清单" }
+      ],
+      "components": {
+        "TemplateRecord": { "key": "TemplateRecord", "label": "模板记录", "type": "picker" },
+        "DistributeUnit": { "key": "DistributeUnit", "label": "分发单位", "type": "subtable" }
+      },
+      "actions": [
+        { "code": "iZGV7gXw", "name": "模板记录申请保存/选择处理", "publicActions": [] },
+        { "code": "8W1RKB8A", "name": "模板记录申请校验与提交", "publicActions": [] },
+        { "code": "YzgsRgjI", "name": "模板记录关联更新", "publicActions": [] }
+      ],
+      "source": "curated"
+    }
+  },
+  "nodes": {
+    "dms.org_level_config": {
+      "id": "dms.org_level_config",
+      "name": "机构记录等级与审核矩阵基础配置",
+      "module": "dms",
+      "description": "检查当前机构是否已配置记录类型等级及流程审核矩阵，属于管理员前置配置",
+      "role": "drafter",
+      "actions": [],
+      "tables": ["gxp_dms_sys_record_type_level_config"],
+      "requires": [],
+      "produces": [
+        { "entity": "org_level_config", "table": "gxp_dms_sys_record_type_level_config", "exports": ["orgId"] }
+      ],
+      "dataCheck": {
+        "description": "检查当前登录机构在 gxp_dms_sys_record_type_level_config 存在有效等级配置",
+        "mode": "records",
+        "table": "gxp_dms_sys_record_type_level_config",
+        "columns": ["id", "orgId", "orgName"],
+        "filters": [{ "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "configOrgId": "orgId" }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": true,
+        "blockerHint": "请在 GXP 系统配置中为当前登录机构补充「记录类型等级配置」及对应流程的「审核矩阵」与角色权限",
+        "steps": []
+      },
+      "nextNodes": ["dms.external_doc_type", "dms.doc_change_new"]
+    },
+    "dms.external_doc_type": {
+      "id": "dms.external_doc_type",
+      "name": "外来文件类型基础配置",
+      "module": "dms",
+      "description": "创建外来文件前必须至少存在一条有效的外来文件类型",
+      "role": "drafter",
+      "actions": [],
+      "tables": ["gxp_dms_sys_external_document_type"],
+      "requires": [
+        { "nodeId": "dms.org_level_config", "entity": "org_level_config", "description": "机构基础配置" }
+      ],
+      "produces": [
+        { "entity": "external_doc_type", "table": "gxp_dms_sys_external_document_type", "exports": ["externalDocTypeId", "externalDocTypeName"] }
+      ],
+      "dataCheck": {
+        "description": "查询当前机构是否存在可用外来文件类型",
+        "mode": "records",
+        "table": "gxp_dms_sys_external_document_type",
+        "columns": ["id", "type_name"],
+        "filters": [{ "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": {
+          "externalDocTypeId": "id",
+          "externalDocTypeName": "type_name"
+        }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": true,
+        "blockerHint": "表 gxp_dms_sys_external_document_type 当前机构无有效数据，请先在「基础配置 → 外来文件类型」新增一条类型",
+        "steps": []
+      },
+      "nextNodes": ["dms.external_doc"]
+    },
+    "dms.external_doc": {
+      "id": "dms.external_doc",
+      "name": "外来文件登记",
+      "module": "dms",
+      "description": "用于关联外来文件的生效文档数据",
+      "role": "drafter",
+      "actions": [],
+      "tables": ["gxp_dms_external_document"],
+      "requires": [
+        { "nodeId": "dms.external_doc_type", "entity": "external_doc_type", "description": "外来文件类型" }
+      ],
+      "produces": [
+        { "entity": "external_doc", "table": "gxp_dms_external_document", "exports": ["externalDocId", "externalDocCode"] }
+      ],
+      "dataCheck": {
+        "description": "查询当前机构是否存在有效外来文件",
+        "mode": "records",
+        "table": "gxp_dms_external_document",
+        "columns": ["id", "file_code", "file_name"],
+        "filters": [{ "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": {
+          "externalDocId": "id",
+          "externalDocCode": "file_code"
+        }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "blockerHint": "当前机构暂无有效外来文件，可由 AI 通过「文件 → 外来文件 → 新增」自动创建一条测试外来文件",
+        "steps": []
+      },
+      "nextNodes": ["dms.doc_change_new"]
+    },
+    "dms.doc_change_new": {
+      "id": "dms.doc_change_new",
+      "name": "文件变更申请（新增类型并审批通过）",
+      "module": "dms",
+      "description": "创建文件新增类型的变更明细并审批完成，产出 pendingExecution 的变更明细供文件新增引用",
+      "pageRoute": "wenjianbiangengliucheng",
+      "menuPath": ["文件", "已生效文件", "变更"],
+      "role": "drafter",
+      "actions": ["05ZVx0Cy", "AggCsXzX", "FfpapRdE", "FuVIZrQG"],
+      "tables": ["gxp_dms_flow_document_change", "gxp_dms_document_change_detailed"],
+      "requires": [
+        { "nodeId": "dms.org_level_config", "entity": "org_level_config", "description": "机构记录等级与审核矩阵" }
+      ],
+      "produces": [
+        {
+          "entity": "approved_new_change_detail",
+          "table": "gxp_dms_document_change_detailed",
+          "exports": ["changeNewDetailId", "changeNewFileCode"]
+        }
+      ],
+      "dataCheck": {
+        "description": "检查当前机构是否已有待执行(pendingExecution)的文件新增变更明细",
+        "mode": "records",
+        "table": "gxp_dms_document_change_detailed",
+        "columns": ["id", "file_code", "file_name", "doc_change_status"],
+        "filters": [
+          { "field": "doc_change_status", "operator": "eq", "value": "pendingExecution" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": {
+          "changeNewDetailId": "id",
+          "changeNewFileCode": "file_code"
+        }
+      },
+      "autoSeed": {
+        "supported": true,
+        "adminRequired": false,
+        "blockerHint": "若自动创建失败，请检查文件变更流程审核矩阵与文件编码策略配置",
+        "steps": [
+          { "action": "navigate", "component": "wenjianbiangengliucheng" },
+          { "action": "fill", "component": "changeTitle", "value": "{{batch}}-自动前置变更" },
+          { "action": "click", "component": "addChangeDetail", "write": "create" },
+          { "action": "select", "component": "changeType", "value": "fileAddition" },
+          {
+            "action": "fillBatch",
+            "values": {
+              "changeFileName": "{{batch}}-自动前置主记录",
+              "changeEnglishName": "{{batch}}-AutoSeedMain",
+              "changeContent": "{{batch}}-由业务地图自动生成的前置文件变更"
+            }
+          }
+        ]
+      },
+      "nextNodes": ["dms.doc_new"]
+    },
+    "dms.doc_new": {
+      "id": "dms.doc_new",
+      "name": "文件新增申请并生效",
+      "module": "dms",
+      "description": "引用已审批的文件变更明细，填写文件属性/记录类型与正文，走审批并生效为正式受控文档",
+      "pageRoute": "newdocument",
+      "menuPath": ["文件", "已生效文件", "新增"],
+      "role": "drafter",
+      "actions": ["UnhVyDLx", "x3QippJQ", "aI0sWVQt", "P8SLZAeQ", "CdeJBste", "T59xSe8b", "RdnrbHhJ"],
+      "tables": ["gxp_dms_flow_new_document", "gxp_dms_form", "gxp_dms_document"],
+      "requires": [
+        { "nodeId": "dms.doc_change_new", "entity": "approved_new_change_detail", "description": "待执行的文件新增变更明细" }
+      ],
+      "produces": [
+        {
+          "entity": "effective_document",
+          "table": "gxp_dms_document",
+          "exports": ["effectiveDocumentId", "effectiveFileCode", "effectiveFileVersion"]
+        }
+      ],
+      "dataCheck": {
+        "description": "检查当前机构是否存在已生效的正式文档",
+        "mode": "records",
+        "table": "gxp_dms_document",
+        "columns": ["id", "file_code", "file_version", "form_type", "file_status"],
+        "filters": [
+          { "field": "file_status", "operator": "eq", "value": "effective" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": {
+          "effectiveDocumentId": "id",
+          "effectiveFileCode": "file_code",
+          "effectiveFileVersion": "file_version"
+        }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "blockerHint": "缺少已生效正式文件，请结合 dms-full 套件或 AI 生成的新增单用例完成文件新增并审批生效",
+        "steps": []
+      },
+      "nextNodes": ["dms.doc_revision", "dms.effective_template_record"]
+    },
+    "dms.effective_template_record": {
+      "id": "dms.effective_template_record",
+      "name": "已生效模板记录（且版本非 0.1）",
+      "module": "dms",
+      "description": "模板记录申请要求所选模板记录已生效且正文已完成扩展编辑升级（模板记录版本 != 0.1）",
+      "pageRoute": "newdocument",
+      "menuPath": ["文件", "生效记录清单"],
+      "role": "drafter",
+      "actions": ["UnhVyDLx", "RdnrbHhJ"],
+      "tables": ["gxp_dms_document"],
+      "requires": [
+        { "nodeId": "dms.doc_new", "entity": "effective_document", "description": "已生效主文件/模板记录" }
+      ],
+      "produces": [
+        {
+          "entity": "effective_template_record",
+          "table": "gxp_dms_document",
+          "exports": ["templateRecordDocId", "templateRecordCode", "templateRecordVersion"]
+        }
+      ],
+      "dataCheck": {
+        "description": "检查当前机构是否存在已生效且版本非 0.1 的模板记录(form_type=templateRecord)",
+        "mode": "records",
+        "table": "gxp_dms_document",
+        "columns": ["id", "file_code", "file_version", "form_type", "file_status"],
+        "filters": [
+          { "field": "form_type", "operator": "eq", "value": "templateRecord" },
+          { "field": "file_status", "operator": "eq", "value": "effective" },
+          { "field": "file_version", "operator": "ne", "value": "0.1" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": {
+          "templateRecordDocId": "id",
+          "templateRecordCode": "file_code",
+          "templateRecordVersion": "file_version"
+        }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "blockerHint": "当前机构无已生效的模板记录，需先通过「文件变更 → 文件新增(记录类型=模板记录) → 审批生效」准备模板记录",
+        "steps": []
+      },
+      "nextNodes": ["dms.template_record_apply"]
+    },
+    "dms.template_record_apply": {
+      "id": "dms.template_record_apply",
+      "name": "模板记录申请流程",
+      "module": "dms",
+      "description": "选择生效模板记录、填写分发单位与数量、校验重复/失效及版本(非0.1)并提交审批",
+      "pageRoute": "mobanwenjianshenqingliucheng",
+      "menuPath": ["文件", "生效记录清单", "申请"],
+      "role": "drafter",
+      "actions": ["YzgsRgjI"],
+      "tables": ["gxp_dms_template_record_apply"],
+      "requires": [
+        {
+          "nodeId": "dms.effective_template_record",
+          "entity": "effective_template_record",
+          "description": "已生效且版本非 0.1 的模板记录"
+        }
+      ],
+      "produces": [
+        {
+          "entity": "template_record_application",
+          "table": "gxp_dms_template_record_apply",
+          "exports": ["templateApplyId"]
+        }
+      ],
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "steps": []
+      },
+      "nextNodes": ["dms.template_record_change", "dms.doc_reissue", "dms.record_issue_balance"]
+    },
+    "dms.template_record_change": {
+      "id": "dms.template_record_change",
+      "name": "模板记录变更流程",
+      "module": "dms",
+      "description": "针对已生效模板记录发起变更及分发信息调整",
+      "pageRoute": "mobanwenjianshenqingliucheng",
+      "menuPath": ["文件", "生效记录清单", "变更"],
+      "role": "drafter",
+      "actions": ["8W1RKB8A"],
+      "tables": ["gxp_dms_template_record_apply"],
+      "requires": [
+        {
+          "nodeId": "dms.effective_template_record",
+          "entity": "effective_template_record",
+          "description": "已生效模板记录"
+        }
+      ],
+      "produces": [],
+      "autoSeed": { "supported": false, "adminRequired": false, "steps": [] },
+      "nextNodes": ["dms.record_issue_balance"]
+    },
+    "dms.doc_reissue": {
+      "id": "dms.doc_reissue",
+      "name": "文件补发与分发信息调整",
+      "module": "dms",
+      "description": "对已生效文件或模板记录执行补发申请，校验重复与失效过滤",
+      "menuPath": ["文件", "已生效文件", "分发信息调整"],
+      "role": "drafter",
+      "actions": ["iZGV7gXw"],
+      "tables": ["gxp_dms_document"],
+      "requires": [
+        {
+          "nodeId": "dms.doc_new",
+          "entity": "effective_document",
+          "description": "已生效文件"
+        }
+      ],
+      "produces": [],
+      "autoSeed": { "supported": false, "adminRequired": false, "steps": [] },
+      "nextNodes": ["dms.record_issue_balance"]
+    },
+    "dms.record_issue_balance": {
+      "id": "dms.record_issue_balance",
+      "name": "记录发放、打印任务与收发平衡",
+      "module": "dms",
+      "description": "基于已审批的记录申请单执行打印发放、分布式锁事务更新与收发平衡台账校验",
+      "pageRoute": "mobanwenjianshenqingliucheng",
+      "menuPath": ["文件", "记录发放"],
+      "role": "drafter",
+      "actions": ["JaFYt0k2", "2JLjykso"],
+      "tables": ["gxp_dms_template_record_apply"],
+      "requires": [
+        {
+          "nodeId": "dms.template_record_apply",
+          "entity": "template_record_application",
+          "description": "已审批通过的模板记录申请单"
+        }
+      ],
+      "produces": [
+        {
+          "entity": "record_balance_ledger",
+          "table": "gxp_dms_template_record_apply",
+          "exports": ["printTaskId"]
+        }
+      ],
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "steps": []
+      },
+      "nextNodes": []
+    },
+    "dms.doc_revision": {
+      "id": "dms.doc_revision",
+      "name": "文件修订申请并生效",
+      "module": "dms",
+      "description": "基于已生效文档创建修订变更并审批，在文件修订页修改主/子记录属性并审批生效",
+      "pageRoute": "documentreversion",
+      "menuPath": ["文件", "已生效文件", "修订"],
+      "role": "drafter",
+      "actions": ["VNki5Sut", "cmhMQ2ss", "illYsfrL", "1wq5UJlC", "vA5jV8BJ", "RdnrbHhJ"],
+      "tables": ["gxp_dms_flow_document_revision", "gxp_dms_form", "gxp_dms_document"],
+      "requires": [
+        { "nodeId": "dms.doc_new", "entity": "effective_document", "description": "已生效主文件" }
+      ],
+      "produces": [
+        { "entity": "revised_effective_document", "table": "gxp_dms_document", "exports": ["revisionDocumentId", "revisionVersion"] }
+      ],
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "steps": []
+      },
+      "nextNodes": []
+    }
+  }
+}

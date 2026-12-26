@@ -1,0 +1,210 @@
+import { createServer } from 'node:http';
+import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { chromium,errors,type Page } from 'playwright';
+import { expect,it,vi } from 'vitest';
+import { auditRoles,handleAudit } from '../src/adapters/business.js';
+import { confirmAudit,pickCoSigner,readAudit } from '../src/adapters/native-ui.js';
+import { createBatch } from '../src/engine/batch.js';
+import type { Batch,Plan } from '../src/engine/model.js';
+import { calibrated,dms } from './pilot-fixtures.js';
+
+const slot=(account?:string,old=false)=>`<div class="${old?'gui-signature':'ant-form'}">
+  <div class="ant-form-item"><label>账户：</label><input ${account===undefined?'':'readonly value="'+account+'"'}></div>
+  <div class="password"><label>密码：</label><input type="password" ${old?'':'class="gxpPassword"'}></div></div>`;
+function modal(ids:(string|undefined)[],old=false){
+  const kind=old?'layui-layer':'ant-modal';
+  return `<div class="${kind}"><div class="${kind}-title">电子签名</div>
+    ${ids.map(id=>slot(id,old)).join('')}<div role="alert"></div>
+    <button onclick="send(this)">确 定</button></div>`;
+}
+// Each window is a fresh DOM node, even when the next one opens synchronously.
+function fixture(panels:string[],refusal='',delay=0,open=true){
+  return `<main></main><output></output><script>
+    var queue=${JSON.stringify(panels)},keys=0,attempts=[],error=${JSON.stringify(refusal)};
+    function show(){document.querySelector('main').innerHTML=queue.shift()||''}
+    document.addEventListener('keydown',e=>{if(e.target.type==='password'&&e.key==='1')keys++});
+    function send(button){
+      const panel=button.parentElement;
+      const ids=[...panel.querySelectorAll('input:not([type=password])')].map(e=>e.value);
+      attempts.push(ids.join('+')+':'+keys);
+      document.querySelector('output').textContent=attempts.join(',');
+      if(error){panel.querySelector('[role=alert]').textContent=error;error='';
+        panel.querySelectorAll('input[type=password]').forEach(e=>e.value='');return}
+      panel.remove();if(${delay})setTimeout(show,${delay});else show();
+    }
+    ${open?'show();':''}
+  </script>`;
+}
+
+it('按会话而非角色名绑定，排除完整登录号并遵循配置顺序',()=>{
+  expect(['yuan1','yuan2',' YUAN1 '].map(id=>pickCoSigner(id))).toEqual(['yuan2','yuan1','yuan2']);
+  expect(pickCoSigner('yuan',['yuan','yuan2','yuan1'])).toBe('yuan2');
+  expect(pickCoSigner('yuan',['yuan'])).toBeUndefined();
+  const roles=auditRoles({drafter:{identity:'yuan'},reviewer:{identity:'yuan2'}},undefined,'test-override');
+  expect(roles.get('reviewer')).toEqual({identity:{accountId:'yuan2'},value:'test-override',
+    dualSignAccounts:['yuan1','yuan2']});
+});
+
+async function inBrowser(test:(page:Page)=>Promise<void>){
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  try{await test(await browser.newPage())}finally{await browser.close()}
+}
+const auditTimeout=2500;
+const run=(page:Page,current='yuan')=>handleAudit(page,undefined,{identity:{accountId:current},value:'1'},
+  auditTimeout,async()=>{},()=>{});
+
+it('受限账号池只允许 yuan1 和 yuan2 互签，排除旧配置和锁定的禁用账号',async()=>inBrowser(async page=>{
+  const policy={allowedAccounts:['yuan1','yuan2'],excludedAccounts:['yuan'],
+    dualSignAccounts:['yuan','Yuan','yuan2','yuan1']};
+  expect(()=>auditRoles({drafter:{identity:' Yuan '}},policy)).toThrow('排除');
+  const audits=auditRoles({drafter:{identity:'yuan1'},reviewer:{identity:'yuan2'}},policy);
+  for(const [role,current,second] of [['drafter','yuan1','yuan2'],['reviewer','yuan2','yuan1']]){
+    const audit=audits.get(role)!;
+    expect(audit.dualSignAccounts).toEqual(['yuan2','yuan1']);
+    await page.setContent(fixture([modal([current,undefined])]));
+    await handleAudit(page,undefined,audit,auditTimeout,async()=>{},()=>{});
+    expect(await page.locator('output').innerText()).toBe(current+'+'+second+':2');
+    await page.setContent(fixture([modal([current,'yuan'])]));
+    await expect(confirmAudit(page.locator('main > div'),current,{pool:audit.dualSignAccounts})).rejects.toThrow();
+    expect(await page.locator('input[type=password]').evaluateAll(els=>els.every(e=>!(e as HTMLInputElement).value))).toBe(true);
+  }
+}),30000);
+
+it('单窗按槽位签一次：新版空账号、旧版锁定、按序替换已明确拒绝的第二签',async()=>inBrowser(async page=>{
+  for(const [html,expected] of [
+    [fixture([modal([undefined])]),'yuan:1'],
+    [fixture([modal(['yuan',undefined])]),'yuan+yuan1:2'],
+    [fixture([modal([undefined,'yuan2'],true)]),'yuan+yuan2:2'],
+    [fixture([modal(['yuan',undefined]).replace('<input readonly value="yuan">','<span>yuan</span>')],
+      '账号 yuan1 无权限'),'yuan1:2,yuan2:4'],
+    [fixture([modal(['yuan',undefined])],'第二签账号不可用'),'yuan+yuan1:2,yuan+yuan2:4']
+  ]){
+    await page.setContent(html);
+    const panel=page.locator('main > div');
+    const count=await confirmAudit(panel,'yuan',{timeout:auditTimeout});
+    expect(count).toBe(expected==='yuan:1'?1:2);
+    expect(await page.locator('output').innerText()).toBe(expected);
+  }
+}),30000);
+
+it('连签识别同选择器替换、延迟旧弹窗及锁定账号；第三窗不输入',async()=>inBrowser(async page=>{
+  await page.setContent(fixture([modal(['yuan1']),modal([undefined])]));
+  await run(page,'yuan1');
+  expect(await page.locator('output').innerText()).toBe('yuan1:1,yuan2:2');
+  await page.setContent(fixture([modal(['yuan']),modal(['yuan2'],true)],'',410));
+  await run(page);
+  expect(await page.locator('output').innerText()).toBe('yuan:1,yuan2:2');
+  for(const panels of [[modal(['yuan']),modal([undefined]),modal([undefined])],
+    [modal(['yuan','yuan1']),modal([undefined])]]){
+    await page.setContent(fixture(panels));
+    await expect(run(page)).rejects.toThrow('超出双签轮次');
+    expect(await page.locator('output').innerText()).toMatch(/yuan1:2$/);
+    expect(await page.locator('main > div').evaluate(readAudit,'yuan')).toMatchObject({empty:true});
+  }
+}),30000);
+
+it('同号、池外、身份错误、账号池用尽和结果不明均不能换号重提',async()=>inBrowser(async page=>{
+  const panel=page.locator('main > div');
+  for(const html of [modal(['yuan','yuan']),modal(['yuan','outside']),modal(['yuan1',undefined]),
+    modal(['yuan',undefined,undefined]),modal([undefined,undefined]).replace('密码：','验证码：')]){
+    await page.setContent(fixture([html]));
+    await expect(confirmAudit(panel,'yuan')).rejects.toThrow();
+    expect(await page.locator('output').innerText()).toBe('');
+    expect(await panel.locator('input[type=password]').evaluateAll(els=>els.every(el=>!(el as HTMLInputElement).value))).toBe(true);
+  }
+  await page.setContent(fixture([modal(['yuan',undefined])]));
+  await expect(confirmAudit(panel,'yuan',{pool:['yuan']})).rejects.toThrow('不同的测试账号');
+  await page.setContent(fixture([modal(['yuan',undefined])],'网络异常，结果不明'));
+  await expect(confirmAudit(panel,'yuan',{timeout:auditTimeout})).rejects.toThrow(errors.TimeoutError);
+  expect(await page.locator('output').innerText()).toBe('yuan+yuan1:2');
+}),30000);
+
+it('固定套件从服务按已登录角色运行：无自审配置、延迟弹窗、定制账号池',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-fixed-audit-'));
+  let batch='';
+  const server=createServer((_req,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<div id="user">yuan1</div><div id="org">测试机构</div><div id="key">${batch}</div>
+      <button id="create" onclick="setTimeout(show,90)">新增明细</button>`+
+      fixture([modal(['yuan1',undefined])],'',0,false));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin='http://127.0.0.1:'+(server.address() as {port:number}).port;
+  vi.stubEnv('CPMTEST_HOME',dir);vi.resetModules();
+  try{
+    const cfg=calibrated(dms());
+    cfg.automation={dualSignAccounts:['yuan1','yuan2','yuan']};
+    Object.assign(cfg.browser,{baseUrl:origin,allowedOrigins:[origin],pages:{},identitySelector:'#user',orgSelector:'#org',
+      orgName:'测试机构',orgIdSelector:undefined,orgHoverSelector:undefined,channel:'chrome',headless:true,timeoutMs:4000,
+      roles:{reviewer:{identity:'yuan1',account:'reviewer'}},
+      components:{key:{selector:'#key'},create:{selector:'#create'},result:{selector:'output'}}});
+    writeFileSync(join(dir,'config.json'),JSON.stringify(cfg));
+    const {Service}=await import('../src/daemon/service.js');
+    const service=new Service();
+    try{
+      const plan:Plan={id:randomUUID(),suite:'dms-full',host:'codex',executionMode:'dedicated',createdAt:new Date().toISOString(),
+        roles:['reviewer'],actions:[],needed:[],targets:[],gaps:[],writes:['create'],
+        cases:[{id:'detail',role:'reviewer',title:'新增明细',actions:[],steps:[
+          {action:'click',component:'create',write:'create',guards:[{component:'key',value:'{{batch}}'}]},
+          {action:'assertText',component:'result',value:'yuan1+yuan2:2'}
+        ]}]};
+      const b=createBatch(plan,service.config,{},[]);
+      batch=b.batch;
+      await service.driver.login('reviewer',true,true);
+      b.sessions.reviewer=await service.driver.session('reviewer',true);
+      b.status='PAUSED';
+      service.store.put('run',b.id,b);
+      vi.spyOn(service as any,'getLook').mockResolvedValue({setOrgId:vi.fn(),verifyScope:vi.fn(),verifyPublication:async()=>[]});
+      await service.handle({op:'resume',runId:b.id});
+      await service.handle({op:'status',runId:b.id,waitFor:'settled'});
+      const done=service.store.get<Batch>('run',b.id);
+      expect(done.status,done.message).toBe('FINISHED');
+      expect(done.results[0].status).toBe('PASSED');
+    }finally{await service.handle({op:'stop'})}
+  }finally{
+    server.close();vi.unstubAllEnvs();vi.resetModules();rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  }
+},30000);
+
+it('兜底普通密码框、扩展账号标签，并支持 preflight 复用',async()=>inBrowser(async page=>{
+  const antPlain=`<div class="ant-modal"><div class="ant-modal-title">电子签名</div>
+    <div class="ant-form-item"><label>签名人：</label><input></div>
+    <div class="ant-form-item"><label>密码：</label><input type="password"></div>
+    <button onclick="send(this)">确 定</button></div>`;
+  const antPwdWrap=`<div class="ant-modal"><div class="ant-modal-title">电子签名</div>
+    <div class="ant-form-item"><label>工号：</label><input></div>
+    <div class="ant-form-item"><span class="ant-input-password"><input type="password"></span></div>
+    <button onclick="send(this)">确 定</button></div>`;
+  const layuiPlain=`<div class="layui-layer"><div class="layui-layer-title">电子签名</div>
+    <div>复核人：yuan</div>
+    <div><input type="password"></div>
+    <button onclick="send(this)">确 定</button></div>`;
+  const bothLabels=`<div class="ant-modal"><div class="ant-modal-title">电子签名</div>
+    <div>账户：yuan</div><div>签名人：袁川</div>
+    <div><input type="password"></div>
+    <button onclick="send(this)">确 定</button></div>`;
+  for(const [html,expected] of [
+    [fixture([antPlain]),'yuan:1'],
+    [fixture([antPwdWrap]),'yuan:1'],
+    [fixture([layuiPlain]),':1'],
+    [fixture([bothLabels]),':1']
+  ]){
+    await page.setContent(html);
+    const panel=page.locator('main > div');
+    expect(await confirmAudit(panel,'yuan',{timeout:auditTimeout})).toBe(1);
+    expect(await page.locator('output').innerText()).toBe(expected);
+  }
+  await page.setContent(fixture([antPlain]));
+  const panel=page.locator('main > div');
+  const preflight=await panel.evaluate(readAudit,{accountId:'yuan',pool:['yuan','yuan1','yuan2'],second:false});
+  expect(preflight).toMatchObject({state:'matched',empty:true,buttons:1});
+  const spy=vi.spyOn(panel,'evaluate');
+  expect(await confirmAudit(panel,'yuan',{timeout:auditTimeout,preflight})).toBe(1);
+  // Skip initial inspect(); only final post-input inspect() runs (+1 for editable account fill -> 2 instead of 3).
+  expect(spy).toHaveBeenCalledTimes(2);
+  spy.mockRestore();
+  await expect(confirmAudit(panel,'yuan',{preflight:{state:'authentication'}})).rejects.toThrow('登录、验证码或 MFA');
+}),30000);

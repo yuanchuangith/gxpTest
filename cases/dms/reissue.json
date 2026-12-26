@@ -1,0 +1,54 @@
+{
+  "action": "iZGV7gXw",
+  "title": "文件补发 · 发起、自审与关系核数",
+  "entry": "fileReissue",
+  "flow": "reissue",
+  "steps": [
+    {
+      "action": "assertEmpty",
+      "component": "reissueReason"
+    },
+    {
+      "action": "select",
+      "component": "adjustmentType",
+      "value": "1"
+    },
+    {
+      "action": "assertValue",
+      "component": "adjustmentType",
+      "value": "1"
+    },
+    {
+      "action": "assertValue",
+      "component": "training",
+      "value": "N"
+    },
+    {
+      "action": "fill",
+      "component": "reissueReason",
+      "value": "{{batch}} 文件补发验收"
+    },
+    {
+      "action": "fill",
+      "component": "noTrainingReason",
+      "value": "已生效内容未变，本批仅调整分发范围。"
+    },
+    {
+      "action": "capture",
+      "component": "reissueKey",
+      "saveAs": "sourceId"
+    },
+    {
+      "action": "db",
+      "check": "reissueBaseline"
+    }
+  ],
+  "matrix": [
+    "departmentApprover",
+    "responsibleApprover",
+    "qaApprover"
+  ],
+  "submit": "submitReissue",
+  "instance": "reissueInstance",
+  "settle": "reissueSettlement"
+}
