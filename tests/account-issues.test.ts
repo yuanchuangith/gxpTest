@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountPolicyBlocked, loadConfig, root } from '../src/config.js';
-import { saveAccount, registrationRoles, removeAccount, resolveRoleCredential, credentialsSummary, hasRoleCredential, roleCredentialStatus } from '../src/credentials.js';
+import { saveAccount, registrationRoles, removeAccount, resolveRoleCredential, resolveLaneCredential, credentialsSummary, hasRoleCredential, roleCredentialStatus } from '../src/credentials.js';
 import { Store } from '../src/storage/index.js';
 import { IssueLog, issueCommand } from '../src/storage/issues.js';
 import type { Batch } from '../src/engine/model.js';
@@ -24,6 +24,13 @@ vi.mock('@napi-rs/keyring',()=>({
   }
 }));
 afterEach(()=>{vi.restoreAllMocks();vault.clear();vi.unstubAllEnvs()});
+
+// Simulate a previously registered identity without going through today's registration policy.
+function legacyAccount(config:ReturnType<typeof loadConfig>,role:string,username:string,password:string){
+  saveAccount(config,role,'previous-test-user',password);
+  const key=[...vault.keys()].find(key=>key.endsWith('|'+role))!;
+  vault.set(key,JSON.stringify({username,password}));
+}
 
 function multiRole(){
   const dir=mkdtempSync(path.join(tmpdir(),'cpm-account-group-'));
@@ -96,12 +103,61 @@ it('允许名单内的账号仍须匹配指定角色：登记、自检和读取�
   expect(roleCredentialStatus(config,'drafter')).toEqual({hasCredential:true,policyBlocked:false});
 });
 
+it('未单独登记的逻辑角色可复用同一明确身份，原 vault 的站点、来源角色与目录必须全部匹配',()=>{
+  const {config,file}=multiRole();
+  const secret=randomUUID();
+  const read=()=>resolveRoleCredential('qaReviewer',file,config);
+  saveAccount(config,'departmentReviewer','yuan2',secret);
+  expect(read()?.password===secret).toBe(true);
+  expect(hasRoleCredential(config,'approver')).toBe(true);
+  expect(hasRoleCredential(config,'drafter')).toBe(false);
+  config.browser.roles.qaReviewer.identity='@login';
+  expect(read()).toBeUndefined();
+  config.browser.roles.qaReviewer.identity=' YUAN2 ';
+  config.browser.roles.departmentReviewer.account='other';
+  expect(read).toThrow('已变化');
+  writeFileSync(file,JSON.stringify({roles:{departmentReviewer:{username:'Yuan',password:secret}}}));
+  expect(read).toThrow(AccountPolicyBlocked);
+  writeFileSync(file,JSON.stringify({roles:{departmentReviewer:{username:'yuan1',password:secret}}}));
+  expect(read).toThrow(AccountPolicyBlocked);
+  writeFileSync(file,JSON.stringify({roles:{qaReviewer:{username:'Yuan',password:secret},
+    departmentReviewer:{username:'yuan2',password:secret}}}));
+  expect(read).toThrow(AccountPolicyBlocked);
+});
+
+it('泳道账号按原身份绑定读取；仅存在于并行配置的账号能独立登记、更新和清理',()=>{
+  const {config,file}=multiRole();
+  config.automation!.allowedAccounts=['yuan1','yuan2','yuan3','yuan4'];
+  config.automation!.parallel={maxConcurrency:2,lanes:[
+    {id:'W1',prefix:'W1-',drafter:'yuan1',reviewer:'yuan2',dualSignAccounts:['yuan1','yuan2']},
+    {id:'W2',prefix:'W2-',drafter:'yuan3',reviewer:'yuan4',dualSignAccounts:['yuan3','yuan4']}
+  ]};
+  const primary=randomUUID(),secondary=randomUUID(),third=randomUUID(),next=randomUUID();
+  saveAccount(config,'drafter','yuan1',primary);
+  saveAccount(config,'qaReviewer','yuan2',secondary);
+  const read=(id:string)=>resolveLaneCredential('drafter',id,config,file);
+  expect(read('yuan2')?.password===secondary).toBe(true);
+  expect(read('yuan3')).toBeUndefined();
+  expect(()=>saveAccount(config,{identity:'yuan3'},'yuan1',third)).toThrow(AccountPolicyBlocked);
+  expect(saveAccount(config,{identity:'YUAN3'},'yuan3',third)).toEqual(['lane.W2.drafter']);
+  expect(read('yuan3')?.password===third).toBe(true);
+  saveAccount(config,{identity:'yuan3'},'YUAN3',next);
+  expect(read('yuan3')?.password===next).toBe(true);
+  expect(read('yuan4')).toBeUndefined();
+  expect(()=>read('Yuan')).toThrow(AccountPolicyBlocked);
+  expect(readFileSync(file,'utf8')).not.toMatch(/yuan[1-4]/i);
+  expect(removeAccount(config,{identity:'yuan3'})).toEqual(['lane.W2.drafter']);
+  expect(read('yuan3')).toBeUndefined();
+  expect(read('yuan1')?.password===primary).toBe(true);
+  expect(vault.size).toBe(2);
+});
+
 it('remove-account 按实际登记的旧账号清理，允许精确删角色且不影响其他站点',()=>{
   const {config,file}=multiRole();
   const old={...config,automation:undefined};
   const secret=randomUUID();
-  saveAccount(old,'drafter','Yuan',secret);
-  saveAccount(old,'qaReviewer','yuan',secret);
+  legacyAccount(old,'drafter','Yuan',secret);
+  legacyAccount(old,'qaReviewer','yuan',secret);
   saveAccount(config,'approver','yuan2',secret);
   const origin=config.browser.baseUrl;
   config.browser.baseUrl='http://127.0.0.1:34566/';
@@ -186,7 +242,10 @@ it('拒绝登记禁用账号，策略更新后隔离旧凭据及禁用角色，�
       expect(()=>saveAccount(config,role,username,secret)).toThrow(AccountPolicyBlocked);
     }
     expect(vault.size).toBe(0);
-    saveAccount({...config,automation:undefined},role,'Yuan',secret);
+    const old={...config,automation:undefined};
+    expect(()=>saveAccount(old,role,'Yuan',secret)).toThrow(AccountPolicyBlocked);
+    legacyAccount(old,role,'Yuan',secret);
+    expect(roleCredentialStatus(old,role)).toEqual(denied);
     expect(roleCredentialStatus(config,role)).toEqual(denied);
     expect(hasRoleCredential(config,role)).toBe(false);
     const forbidden=()=>resolveRoleCredential(role,file,config);

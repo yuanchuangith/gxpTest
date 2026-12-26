@@ -10,7 +10,7 @@ import { DmsTemplateChecks, isDmsTemplate } from './dms-template.js';
 import { findOrg, Records, type Values } from './records.js';
 import { checkTemplateRecord, type verificationSchema } from './template-record.js';
 import { checkSample } from './samples.js';
-import { LookTransport, type ReadTool } from './transport.js';
+import { LookMetadata, LookTransport, type ReadTool } from './transport.js';
 
 export type { DbAssertionResult };
 
@@ -37,21 +37,32 @@ export function resolveOrgId(root: string, timeoutMs: number, orgName: string) {
 }
 
 export class LookClient implements MapLookProvider {
-  private reader: LookTransport;
+  private readonly reader: LookTransport;
+  private readonly metadata:LookMetadata;
+  private readonly owner:boolean;
   private scope?: Scope;
   private rows?: Records;
   private readonly dmsTemplates=new DmsTemplateChecks();
   private resolvedOrgId?: string;
 
-  constructor(private options: LookOptions) {
-    this.reader = new LookTransport(options.root, options.timeoutMs);
+  constructor(private options: LookOptions, parent?:LookClient) {
+    this.reader = parent?.reader??new LookTransport(options.root, options.timeoutMs);
+    this.owner = !parent;
+    // The daemon is the connection owner. A task has a fresh cache and its
+    // lanes may share it. @login is always rebound, never copied from a peer.
+    this.metadata = parent&&!parent.owner?parent.metadata:new LookMetadata();
     if (options.orgId && options.orgId !== '@login') this.resolvedOrgId = options.orgId;
+  }
+
+  fork():LookClient {
+    return new LookClient(this.options,this);
   }
 
   setOrgId(orgId: string) {
     if (orgId && orgId !== '@login' && orgId!==this.resolvedOrgId) {
       this.resolvedOrgId = orgId;
       this.rows = undefined;
+      this.dmsTemplates.clear();
     }
   }
 
@@ -71,26 +82,31 @@ export class LookClient implements MapLookProvider {
     this.dmsTemplates.clear();
     this.rows = undefined;
     this.scope = undefined;
-    await this.reader.close();
+    if(this.owner){
+      this.metadata.clear();
+      await this.reader.close();
+    }
   }
 
   async verifyScope() {
-    await this.ensureConnected();
-    const s = await project(this.reader, this.options);
-    if (this.scope && JSON.stringify(this.scope) !== JSON.stringify(s)) {
-      throw new Blocked('Look 已切换项目或激活版本，请重新核实');
-    }
-    this.scope = s;
+    const s=await this.currentScope();
+    if(this.options.projectId!==s.project_id||this.options.appId!==s.app_id)
+      throw new Blocked('Look 测试项目、应用或文件新增页面未唯一匹配');
   }
 
   async currentScope(): Promise<Scope> {
     await this.ensureConnected();
-    return (this.scope ??= await project(this.reader));
+    const s=await this.metadata.get(this.reader,'project',()=>project(this.reader));
+    if (this.scope && JSON.stringify(this.scope) !== JSON.stringify(s)) {
+      throw new Blocked('Look 已切换项目或激活版本，请重新核实');
+    }
+    this.scope=s;
+    return {...s};
   }
 
   async resolveOrgByName(orgName: string): Promise<string> {
     const scope = await this.currentScope();
-    const id = await findOrg(this.reader, scope, orgName);
+    const id = await findOrg(this.metadata.reader(this.reader), scope, orgName);
     this.setOrgId(id);
     return id;
   }
@@ -101,15 +117,14 @@ export class LookClient implements MapLookProvider {
   }
 
   async discover(page: string, actionCodes?:string[]) {
-    return discover(this.reader, await this.currentScope(), page, actionCodes);
+    return discover(this.metadata.reader(this.reader), await this.currentScope(), page, actionCodes);
   }
 
   /**
    * Build rich page metadata combining published low-code actions and inbiz_page/inbiz_pageextend components.
    */
   async discoverPageMetadata(route: string): Promise<PageMeta> {
-    const scope = await this.currentScope();
-    const staticInfo = await discover(this.reader, scope, route);
+    const staticInfo = await this.discover(route);
     const components: PageMeta['components'] = {};
 
     for (const act of staticInfo.actions) {
@@ -212,8 +227,9 @@ export class LookClient implements MapLookProvider {
   }
 
   async probeDataCheck(check: DataCheck, vars: Record<string, string>) {
+    const org=this.checkOrg(vars);
     const scope = await this.currentScope();
-    return probeDataCheck(this.reader, scope, this.checkOrg(vars), check, vars);
+    return probeDataCheck(this.reader, scope, org, check, vars);
   }
 
   async assertDb(spec: z.infer<typeof verificationSchema>, vars: Values,bound=false,runId?:string): Promise<DbAssertionResult> {
@@ -223,7 +239,7 @@ export class LookClient implements MapLookProvider {
       await this.verifyScope();
       if (isDmsTemplate(spec)) {
         const scope=await this.currentScope();
-        return this.dmsTemplates.verify(new Records(this.reader,scope,org),scope,org,spec,vars,runId);
+        return this.dmsTemplates.verify(new Records(this.metadata.reader(this.reader),scope,org),scope,org,spec,vars,runId);
       }
       if('scenario' in spec || 'parameters' in spec)
         return checkSample(this.reader,org,spec,vars,bound);
@@ -238,9 +254,11 @@ export class LookClient implements MapLookProvider {
   }
 
   async check(name: string, vars: Values): Promise<Values | void> {
+    const orgId=this.checkOrg(vars)??this.options.orgId;
     const scope = await this.currentScope();
-    const orgId = this.getOrgId() ?? this.options.orgId;
-    const rows = (this.rows ??= new Records(this.reader, scope, orgId));
+    if(orgId!==(this.getOrgId()??this.options.orgId))
+      throw new Blocked('核查期间机构发生变化，请按本次机构重新核对');
+    const rows = (this.rows ??= new Records(this.metadata.reader(this.reader), scope, orgId));
     if (name.startsWith('dms.')) return checkDmsAcceptance(rows, name, vars);
     const dms = new DmsChecks(rows, vars);
     switch (name) {

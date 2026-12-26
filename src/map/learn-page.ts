@@ -64,7 +64,7 @@ export async function observePage(page:Page, config:BrowserOptions, steps:UiStep
       };
       const byKey = (root:Element, n:Element)=>{
         const {attribute,key} = identify(n);
-        return !!key && Array.from(root.querySelectorAll(keySelector)).filter(x=>x.getAttribute(attribute)===key).length===1;
+        return !!key && root.querySelectorAll('['+attribute+'="'+CSS.escape(key)+'"]').length===1;
       };
       const matches = (n:Element, control:string, selector?:string, label?:string)=>{
         if (selector) return n.matches(selector);
@@ -74,13 +74,25 @@ export async function observePage(page:Page, config:BrowserOptions, steps:UiStep
         return n.getAttribute('aria-label')===label || linked?.textContent?.trim()===label ||
           (n.matches('button,[role="button"]') && n.textContent?.trim()===label);
       };
-      const nodes = Array.from(document.querySelectorAll(keySelector)).filter(n=>visible(n) &&
-        !n.matches(masked) && !n.querySelector(masked) && !n.closest('tr,[role="row"],.gui-signature'));
+      const eligible=(n:Element)=>n.matches(keySelector)&&visible(n)&&
+        !n.matches(masked) && !n.querySelector(masked) && !n.closest('tr,[role="row"],.gui-signature');
+      let inventory:Element[]|undefined;
+      // A verified selector or a stable key needs no inventory of other controls.
+      // Only a new, label-based discovery needs to enumerate the page once.
+      const controls=(control:string,selector?:string,label?:string)=>{
+        if(!selector&&label){
+          inventory??=Array.from(document.querySelectorAll(keySelector)).filter(eligible);
+          return inventory.filter(n=>matches(n,control,undefined,label));
+        }
+        const key=CSS.escape(control);
+        const query=selector??'[data-component-key="'+key+'"],[controlid="'+key+'"]';
+        return Array.from(document.querySelectorAll(query)).filter(n=>eligible(n)&&matches(n,control,selector));
+      };
       const found = [];
       for (const intent of intents) {
         try {
-          const options = nodes.filter(n=>(!intent.scope || n.closest(intent.scope)) &&
-            matches(n,intent.control,intent.selector,intent.label));
+          const options = controls(intent.control,intent.selector,intent.label)
+            .filter(n=>!intent.scope||n.closest(intent.scope));
           if (options.length!==1) continue;
           const node = options[0];
           const root = node.closest(pageSelector);
@@ -88,8 +100,9 @@ export async function observePage(page:Page, config:BrowserOptions, steps:UiStep
           if (!root || !token || root===node) continue;
           const route = token.slice('pageContainer_'.length).split('--')[0];
           if (['top','left','bottom'].includes(route)) continue;
-          const pages = Array.from(document.querySelectorAll(pageSelector)).filter(p=>visible(p) &&
-            [...p.classList].some(c=>c==='pageContainer_'+route || c.startsWith('pageContainer_'+route+'--')));
+          const pageId='pageContainer_'+CSS.escape(route);
+          const pages = Array.from(document.querySelectorAll(
+            '[class~="'+pageId+'"],[class^="'+pageId+'--"],[class*=" '+pageId+'--"]')).filter(visible);
           if (pages.length!==1) continue;
           const dialog = node.closest(dialogSelector);
           if (dialog && (!root.contains(dialog) || dialog===node || !byKey(root,dialog))) continue;
@@ -105,9 +118,8 @@ export async function observePage(page:Page, config:BrowserOptions, steps:UiStep
           if ((intent.action==='fill'&&kind!=='field') || (intent.action==='select'&&kind!=='choice')) continue;
           let objectId:string|undefined;
           for (const guard of intent.guards) {
-            const owners = nodes.filter(n=>n.closest(pageSelector)===root &&
-              (!n.closest(dialogSelector)||n.closest(dialogSelector)===dialog) &&
-              matches(n,guard.component,guard.selector));
+            const owners = controls(guard.component,guard.selector).filter(n=>n.closest(pageSelector)===root &&
+              (!n.closest(dialogSelector)||n.closest(dialogSelector)===dialog));
             if (owners.length!==1) continue;
             const g = owners[0];
             const input = g.matches('input,textarea,select') ? g : g.querySelector('input,textarea,select');

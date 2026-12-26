@@ -5,10 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Settings } from '../src/config.js';
+import type { ControlState } from '../src/browser/control.js';
 
 const dispose:Array<()=>Promise<void>|void>=[];
 afterEach(async()=>{
   for(const close of dispose.splice(0).reverse())await close();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();vi.resetModules();
 });
 const identity='<span id="user">yuan1</span><span id="org">隔离演示</span><span id="orgId">O</span>';
@@ -19,7 +21,7 @@ const codes=['CdeJBste','RdnrbHhJ','UnhVyDLx','VNki5Sut','4Em8Fp72','LKVjb5h6','
   'x3QippJQ','05ZVx0Cy','AggCsXzX','FfpapRdE','FuVIZrQG','aI0sWVQt'];
 const published='f'.repeat(32);
 async function fixture(item:string,rule:string,document:(url:string)=>string,configure?:(cfg:Settings)=>void,
-  host:'codex'|'antigravity'='codex',login:'ready'|'automatic'|'missing'='ready'){
+  host:'codex'|'antigravity'='codex',login:'ready'|'automatic'|'missing'='ready',autoSeed=false){
   const dir=mkdtempSync(join(tmpdir(),'gxp-batch-'));
   dispose.push(()=>rmSync(dir,{recursive:true,force:true,maxRetries:4}));
   const credentials=join(dir,'credentials.local.json');
@@ -60,7 +62,9 @@ async function fixture(item:string,rule:string,document:(url:string)=>string,con
   vi.stubEnv('CPMTEST_HOME',dir);vi.stubEnv('CPMTEST_CREDENTIALS_FILE',credentials);vi.resetModules();
   const {Service}=await import('../src/daemon/service.js');
   const look={
+    fork(){return {...this}},
     resolveOrgByName:vi.fn().mockResolvedValue('O'),verifyScope:vi.fn(),setOrgId:vi.fn(),check:vi.fn(),
+    probeDataCheck:vi.fn().mockResolvedValue({found:false,rowCount:0,exported:{}}),
     discover:vi.fn().mockResolvedValue({route:'changeDetail',pageId:'P',outId:'OUT',partial:false,actions:[
       {code:item==='B23'?'x3QippJQ':'CdeJBste',refId:item==='B23'?'ref7':'ref0',designId:published,partial:false,components:[
         {key:'agree',label:'同意',type:'button',event:'click',handler:'G4'},
@@ -86,13 +90,13 @@ async function fixture(item:string,rule:string,document:(url:string)=>string,con
   const task=(action:string,body:object)=>call({op:'task',command:{action,...body}});
   const plan=async()=>{
     const {importId}=await call({op:'import',source,checklist,manualCases});
-    return call({op:'plan',suite:'acceptance',importId});
+    return call({op:'plan',suite:'acceptance',importId,...(autoSeed?{autoSeed}:{})});
   };
   const first=await plan();
   const {taskId,planId}=first;
   const start=await task('start',{planId});
   const run=(runId:string,...steps:object[])=>task('batch',{taskId,runId,role:'drafter',steps});
-  return {start,plan,task,taskId,run,look,call,register,service:()=>svc,
+  return {first,start,plan,task,taskId,run,look,call,register,service:()=>svc,
     restart:async()=>{await close();svc=await open()}};
 }
 
@@ -127,22 +131,32 @@ const write=(component:string,expected:string)=>({action:'write',effect:'save',o
   receipt:{component:'receipt',objectComponent:'recordId',expected}});
 const finish={action:'finish',summary:'核对',facts:{id:'UAT-01',controls:['grade'],before:'N',after:'N',
   type:'pageRecord',extended:false,allowed:['edit'],observed:['edit']}};
-it('首次操作组直接打开专用窗口；缺少凭据停在原组，登记后原窗续接',async()=>{
-  const {start,service,run,register,task,taskId,look}=await fixture('B8','D-08',form,undefined,'codex','missing');
+it('首次操作组自动打开无头页面；缺少凭据关闭临时页，登记后续接原组',async()=>{
+  const {start,service,run,register,task,taskId,look,call}=await fixture('B8','D-08',form,undefined,'codex','missing');
   const driver=service().driver;
-  const open=vi.spyOn(driver,'openTestBrowser');
+  const open=vi.spyOn(Object.getPrototypeOf(driver),'openTestBrowser');
   expect(driver.ready('drafter').open).toBe(false);
   const discover={action:'discover',page:'changeDetail'};
   const held=await run(start.runId,discover);
   expect(held).toMatchObject({status:'NEEDS_BATCH',runId:start.runId,error:expect.stringContaining('本人'),results:[]});
-  expect(driver.ready('drafter').open).toBe(true);
+  expect(driver.ready('drafter').open).toBe(false);
+  expect(held.error).toContain('headless:false');
   expect(look.discover).not.toHaveBeenCalled();
+  const owner={op:'login',role:'drafter',headless:false,autoLogin:false};
+  await expect(call({...owner,role:'qaReviewer'})).rejects.toThrow('清单任务正在进行');
+  await expect(call({...owner,headless:true})).rejects.toThrow('清单任务正在进行');
+  await expect(call({...owner,host:'antigravity'})).rejects.toThrow('清单任务正在进行');
+  expect(open).toHaveBeenCalledTimes(1);
+  // Verify dispatch without creating a real foreground Chrome during regression.
+  open.mockRejectedValueOnce(new Error('foreground requested'));
+  await expect(call(owner)).rejects.toThrow('foreground requested');
+  expect(open).toHaveBeenLastCalledWith('drafter',{headless:false,autoLogin:false});
   register();
   const next=await run(start.runId,discover);
   expect(next.error).toBeUndefined();
   expect(next.results).toHaveLength(1);
-  expect(open).toHaveBeenCalledTimes(2);
-  expect(await open.mock.results[1].value).toMatchObject({loggedIn:true,reused:true,autoLoginAttempted:true});
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(await open.mock.results[2].value).toMatchObject({loggedIn:true,reused:false,autoLoginAttempted:true});
   await task('cancel',{taskId});
 },20000);
 
@@ -167,7 +181,7 @@ it.each(['codex','antigravity'] as const)('%s 任务批处理绑定实际会话�
   expect(filled.metrics).toMatchObject({batchCalls:1,batchSteps:4});
   expect(JSON.stringify(filled)).not.toContain('never-return');
   const denied=host==='codex'?'yuan':' YuAn ';
-  vi.spyOn(service().driver,'session').mockResolvedValueOnce({identity:denied,orgId:'O',orgName:'隔离演示'});
+  vi.spyOn(Object.getPrototypeOf(service().driver),'session').mockResolvedValueOnce({identity:denied,orgId:'O',orgName:'隔离演示'});
   expect((await run(runId,write('save','保存-1'))).error).toContain('策略排除');
   expect((await run(runId,{action:'selectMember',component:'qaApprover',value:denied})).error).toContain('策略排除');
   expect((await run(runId,{action:'fillBatch',values:{masked:'NO'}})).error).toContain('敏感');
@@ -199,6 +213,7 @@ it('写入不明时重启仍在同一断点，只读核对后继续且不重提'
   const {runId}=start;
   const lost=await run(runId,write('saveLost','恢复-3'),write('saveMore','保存-2'));
   expect(lost).toMatchObject({status:'NEEDS_BATCH',next:'recover',failedStep:1,pending:'属性变更测试'});
+  await expect(task('handoff',{taskId,runId,role:'drafter'})).rejects.toThrow('先核对原回执');
   expect((await run(runId,write('saveLost','恢复-3'))).error).toContain('待核');
   expect((await run(runId,{action:'readForm',components:['counter']})).results[0].result.counter.value).toBe('1');
   recovered=true;
@@ -206,6 +221,7 @@ it('写入不明时重启仍在同一断点，只读核对后继续且不重提'
   const resumed=await task('next',{taskId});
   expect(resumed).toMatchObject({runId,next:'recover',checkpoint:{id:lost.checkpoint.id}});
   const done=await run(runId,{action:'recover'},finish);
+  expect(done.error).toBeUndefined();
   expect(done).toMatchObject({status:'FINISHED',last:{outcome:'PASSED'}});
 },30000);
 
@@ -232,6 +248,180 @@ const approval={action:'write',component:'agree',effect:'approve',operation:'发
   guards:[{component:'taskInstance',value:'INST-01'}],
   receipt:{component:'decision',objectComponent:'taskInstance',expected:'同意'}};
 const opinion={action:'fillBatch',values:{opinion:'已核对',note:'测试数据'}};
+
+async function liveViewer(progressUrl:string){
+  const url=progressUrl+'/live/yuan1';
+  const headers={Origin:new URL(url).origin,'Content-Type':'application/json'};
+  const response=await fetch(url,{headers:{Origin:headers.Origin},signal:AbortSignal.timeout(12000)});
+  expect(response.status).toBe(200);
+  const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer='';
+  async function state(phase:ControlState['phase']){
+    while(true){
+      const boundary=buffer.indexOf('\n\n');
+      if(boundary<0){
+        const part=await reader.read();
+        if(part.done)throw new Error('交接结束前画面已关闭');
+        buffer+=part.value;continue;
+      }
+      const message=buffer.slice(0,boundary);
+      buffer=buffer.slice(boundary+2);
+      if(!message.startsWith('event: control\n'))continue;
+      const data:ControlState=JSON.parse(message.split('\ndata: ')[1]);
+      if(data.phase===phase)return data;
+    }
+  }
+  async function post({viewer,revision}:ControlState,action:'claim'|'resume'|'input'|'stop',input?:object){
+    const result=await fetch(url+'/control',{method:'POST',headers,body:JSON.stringify({viewer,revision,action,input})});
+    expect(result.status).toBe(204);
+  }
+  return {reader,state,post};
+}
+
+it('看板 Stop 立即放回在途操作组调用，归还后 next 仅一次取回原组结果和错误',async()=>{
+  const {start,taskId,run,task,call,service,look}=await fixture('B23','D-02',approvalForm,undefined,'codex','automatic');
+  const {runId}=start;
+  const direct=await run(runId,opinion);
+  expect(direct.results[0].result.fields.note.value).toBe('测试数据');
+  const {reader,state,post}=await liveViewer(direct.progressUrl);
+  const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const discover=look.discover.getMockImplementation()!;
+  look.discover.mockClear().mockImplementationOnce(async(...args:unknown[])=>{
+    entered.resolve();
+    await release.promise;
+    return discover(...args);
+  });
+  try{
+    const ai=await state('ai');
+    const group=run(runId,{action:'discover',page:'changeDetail'},{action:'readForm',components:['note']},
+      {action:'wait',component:'note',value:'不会命中的值'});
+    await entered.promise;
+    await post(ai,'stop');
+    const human=await state('human');
+    // The first Look call is still held: an ordinary batch cannot have finished.
+    const early=await group;
+    expect(early).toMatchObject({taskId,runId,status:'RUNNING',next:'await_user',notice:expect.any(String),
+      progressUrl:direct.progressUrl,handoffs:[{account:'yuan1',phase:'human',reason:'user'}]});
+    expect(early.results).toBeUndefined();
+    expect(JSON.stringify(early)).not.toContain(human.viewer);
+    release.resolve();
+    expect((await task('next',{taskId})).next).toBe('await_user');
+    await post(human,'resume');
+    await call({op:'status',taskId,waitFor:'settled'});
+    await expect(run(runId,opinion)).rejects.toThrow('test_task.next');
+    const result=await task('next',{taskId});
+    expect(result).toMatchObject({status:'NEEDS_BATCH',runId,failedStep:3,error:expect.any(String)});
+    expect(result.results.map((item:any)=>item.action)).toEqual(['discover','readForm']);
+    expect(result.results[1].result.note.value).toBe('测试数据');
+    const next=await task('next',{taskId});
+    expect(next.results).toBeUndefined();
+    expect(next.error).toBeUndefined();
+    expect(look.discover).toHaveBeenCalledTimes(1);
+    expect((await run(runId,{action:'readForm',components:['note']})).results).toHaveLength(1);
+  }finally{
+    release.resolve();
+    await reader.cancel();
+    if(service().tasks.active){await task('cancel',{taskId});await call({op:'status',taskId,waitFor:'settled'})}
+  }
+},30000);
+
+it('人工交接仅限当前已核实角色；人在看板归还前不能用操作组、回退或结束分支绕过',async()=>{
+  const page=()=>approvalForm()+
+    '<style>[data-component-key=optional]{position:fixed;left:50vw;top:48vh;width:20vw;height:8vh}</style>';
+  const {start,taskId,run,task,call,service}=await fixture('B23','D-02',page,undefined,'codex','automatic');
+  const runId=start.runId,owner={taskId,runId,role:'drafter'};
+  const {tasks,leases}=service();
+  expect(tasks.liveRun(taskId,'yuan1')).toBeUndefined();
+  await expect(task('handoff',owner)).rejects.toThrow('已核实');
+  await run(runId,opinion);
+  expect(tasks.liveRun(taskId,'yuan1')).toBe(runId);
+  expect(tasks.liveRun(taskId,'yuan2')).toBeUndefined();
+  expect(tasks.liveRun(randomUUID(),'yuan1')).toBeUndefined();
+  await expect(task('handoff',{...owner,role:'qaReviewer'})).rejects.toThrow('已核实');
+  await expect(call({host:'antigravity',op:'task',command:{action:'handoff',...owner}})).rejects.toThrow('其他宿主');
+  const handoff=await task('handoff',owner);
+  const waiting={account:'yuan1',reason:'requested',phase:'waiting'};
+  expect(handoff).toMatchObject({taskId,runId,next:'await_user',handoffs:[waiting],notice:expect.any(String)});
+  expect(await task('next',{taskId})).toMatchObject({next:'await_user',handoffs:[waiting]});
+  expect(await call({op:'status',taskId,waitFor:'settled'})).toMatchObject({handoffs:[waiting]});
+  const {reader,state,post}=await liveViewer(handoff.progressUrl);
+  try{
+    await post(await state('waiting'),'claim');
+    const human=await state('human');
+    expect(human.mine).toBe(true);
+    await post(human,'input',{type:'click',x:0.56,y:0.52});
+    await post(human,'input',{type:'text',text:'本人补记'});
+    const current=await task('next',{taskId});
+    expect(current.handoffs).toEqual([{...waiting,phase:'human'}]);
+    expect(JSON.stringify(current)).not.toContain(human.viewer);
+    expect(JSON.stringify(current)).not.toContain('测试数据');
+    expect(JSON.stringify(current)).not.toContain('本人补记');
+    expect(JSON.stringify(service().store.get('task',taskId))).not.toContain('本人补记');
+    await expect(run(runId,{action:'fillBatch',values:{note:'不能覆盖'}})).rejects.toThrow('人工');
+    await expect(task('fallback',{taskId,runId,reason:'切换'})).rejects.toThrow('人工');
+    await expect(task('blocked',{taskId,runId,reason:'结束'})).rejects.toThrow('人工');
+    await post(human,'resume');
+  }finally{await reader.cancel()}
+  const next=await task('next',{taskId});
+  expect(next.handoffs).toBeUndefined();
+  expect(next.next).toBe('batch');
+  const result=await run(runId,{action:'readForm',components:['note','optional']});
+  expect(result.results[0].result.note.value).toBe('测试数据');
+  expect(result.results[0].result.optional.value).toBe('本人补记');
+  await task('handoff',owner);
+  const paused=await task('pause',{taskId});
+  expect(paused.status).toBe('PAUSED');
+  expect(paused.handoffs).toBeUndefined();
+  expect(tasks.liveRun(taskId,'yuan1')).toBeUndefined();
+  expect(leases.snapshot()).toEqual({held:[],waiting:[]});
+},30000);
+it('仅一次核库复用已验证上游，操作组按变量填表，重启后不替换绑定或回执',async()=>{
+  const {first,start,run,task,taskId,look,restart,service}=await fixture('B23','D-02',approvalForm,approvalConfig,
+    'codex','ready',true);
+  expect(first.seedTargets).toMatchObject([{branchId:'B23.drawing',targetNodeId:'dms.doc_new',autoSeed:true}]);
+  expect(first.seed).toMatchObject({status:'PLANNED',planned:['dms.doc_change_new'],created:[],auditCount:0});
+  expect(start.seedTarget).toMatchObject({targetNodeId:'dms.doc_new',autoSeed:true});
+  expect(look.probeDataCheck).not.toHaveBeenCalled();
+  look.probeDataCheck.mockResolvedValue({found:true,rowCount:1,exported:{
+    changeNewDetailId:'D-11',changeNewFileCode:'F-12',newFileCode:'F-12'}});
+  const result=await run(start.runId,{action:'fillBatch',values:{note:'{{newFileCode}} / {{changeNewDetailId}}'}});
+  expect(result.results[0].result.fields.note.value).toBe('F-12 / D-11');
+  expect(result.seed).toMatchObject({reused:['dms.doc_change_new'],created:[],auditCount:0,
+    current:{status:'READY',evidence:[{stage:'probe',rows:1}]}});
+  expect(look.probeDataCheck).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({orgId:'O',loginAccount:'yuan1'}));
+  expect(service().tasks.canShow(taskId,'yuan1')).toBe(true);
+  expect(service().tasks.canShow(taskId,'yuan2')).toBe(false);
+  await restart();
+  await task('next',{taskId});
+  const next=await run(start.runId,{action:'fillBatch',values:{note:'{{changeNewDetailId}}'}});
+  expect(next.results[0].result.fields.note.value).toBe('D-11');
+  expect((await run(start.runId,{action:'fillBatch',values:{note:'{{loginAccount}}'}})).error).toContain('缺少运行变量');
+  expect(look.probeDataCheck).toHaveBeenCalledTimes(1);
+  await task('cancel',{taskId});
+},30000);
+it('明确开启造数遇管理员前置缺失时停在准确节点，保留截图和核库证据',async()=>{
+  const {start,run,task,taskId,service}=await fixture('B23','D-02',approvalForm,approvalConfig,
+    'codex','ready',true);
+  const result=await run(start.runId,opinion);
+  expect(result).toMatchObject({status:'FINISHED',branches:{BLOCKED:1},results:[],
+    seed:{created:[],auditCount:0,blocked:[{nodeId:'dms.org_level_config',screenshot:expect.any(String)}]}});
+  const report=JSON.parse(readFileSync(service().tasks.report(taskId).json,'utf8'));
+  expect(report.results[0].attempts[0].seed.evidence).toContainEqual({stage:'probe',nodeId:'dms.org_level_config',rows:0});
+  expect((await task('next',{taskId})).status).toBe('FINISHED');
+},30000);
+it('备样回执待核时整批停止；重启后 next 只读、resume 不重放',async()=>{
+  const {start,run,task,taskId,service,restart,look}=await fixture('B23','D-02',approvalForm,approvalConfig,
+    'codex','ready',true);
+  const pending={role:'drafter',label:'发起变更',objectId:'ORIGINAL',control:'submitChange'};
+  service().store.put('seed-attempt',JSON.stringify([taskId,'dms.doc_change_new']),{batch:'ORIGINAL',pending,auditCount:1});
+  expect(await run(start.runId,opinion)).toMatchObject({status:'BLOCKED',pending:pending.label});
+  await restart();
+  expect(await task('next',{taskId})).toMatchObject({status:'BLOCKED',pending:pending.label});
+  await expect(task('resume',{taskId})).rejects.toThrow('禁止重放');
+  expect(look.probeDataCheck).not.toHaveBeenCalled();
+  const report=JSON.parse(readFileSync(service().tasks.report(taskId).json,'utf8'));
+  expect(report.results[0].attempts[0].seedPending).toEqual(pending);
+},30000);
 it('默认允许已授权节点自审，未配置接收控件和名单时可先填写意见、常规字段再同意',async()=>{
   const {start,run,task,taskId}=await fixture('B23','D-02',approvalForm,approvalConfig);
   const {runId}=start;
@@ -376,7 +566,7 @@ function approved(cfg:Settings){
 it('B2 复用 T01–T04，按页面学习菜单、乱序任务列、批准规则和每次回执，核验五次真实状态',async()=>{
   const {start,run,task,taskId,call,service,look}=await fixture('B2','D-02',changePage,approved,'antigravity','automatic');
   expect(service().driver.ready('drafter').open).toBe(false);
-  const open=vi.spyOn(service().driver,'openTestBrowser');
+  const open=vi.spyOn(Object.getPrototypeOf(service().driver),'openTestBrowser');
   look.check.mockImplementation(async(name:string,vars:Record<string,string>)=>{
     expect(vars.changeNewInstance).toBe('INST1');
     expect(vars.changeNewRecordId).toBe('REC1');
@@ -391,7 +581,7 @@ it('B2 复用 T01–T04，按页面学习菜单、乱序任务列、批准规则
   expect(row.reason).toContain('专用执行完成');
   expect(open).toHaveBeenCalledTimes(1);
   expect(await open.mock.results[0].value).toMatchObject({
-    loggedIn:true,reused:false,autoLoginAttempted:true,headless:false,background:true,readyForLogin:true});
+    loggedIn:true,reused:false,autoLoginAttempted:true,headless:true,background:true,readyForLogin:false});
   const batch=service().store.get<any>('run',start.runId);
   expect(batch.results.map((r:any)=>r.status)).toEqual(['PASSED','PASSED','PASSED','PASSED']);
   expect(batch.tasks.INST1).toEqual(['TK01']);

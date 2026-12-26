@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Blocked, key } from '../types.js';
 import { prepare, coverage } from '../engine/planner.js';
+import { seedPreview, seedTarget, type SeedTarget } from '../engine/seeder.js';
+import type { BusinessMapEngine } from '../map/resolver.js';
 import type { Settings } from '../config.js';
 import type { ImportSet, Plan } from '../engine/model.js';
 import type { Ledger } from '../importer/acceptance.js';
@@ -18,10 +20,10 @@ export type Assignment = {
   branch:Branch; mode:Execution|'assisted'|'report'; gaps:string[]; calibration:string[];
   assertions:Assertion[];
   itemIds?:string[]; aliasAssertions?:Record<string,Assertion[]>;
-  plan?:Plan; samplePlan?:Plan;
+  plan?:Plan; samplePlan?:Plan; seedTarget?:SeedTarget; seedInputs?:string[];
 };
 export type Request = {
-  host:Host; executionMode?:Execution|'assisted'; itemIds?:string[]; drafts?:Draft[];
+  host:Host; executionMode?:Execution|'assisted'; itemIds?:string[]; drafts?:Draft[]; autoSeed?:boolean;
 };
 export type Source = ImportSet & {ledger:Ledger};
 export interface ChecklistPlan {
@@ -185,8 +187,47 @@ function traceability(data:Source,items:Ledger['items'],jobs:Assignment[]) {
   };
 }
 
-export async function buildChecklist(config:Settings,data:Source,input:Request,native?:ReadonlySet<string>):Promise<ChecklistPlan>{
+// The controlled T01 sample cannot stand in for an SOP, a previously released
+// record or a named draft. A4 and B2 already own their complete sample chain.
+const ownSource=new Set(['A4.children','A5.pairs','B2.switch','B2.child','B4.lineage','B5.reopen','B7.released','B8.attribute','E8.old']);
+
+function attachSeed(job:Assignment,maps:BusinessMapEngine,enabled:boolean){
+  const {branch:b,mode}=job;
+  if((mode!=='dedicated'&&mode!=='assisted')||b.hold||b.original||b.requires?.length||
+    ownSource.has(b.id)||job.samplePlan||!b.actions.length)return;
+  // Shared action codes alone are not a page mapping. Every action in the
+  // recipe must identify one and the same target for the declared role.
+  const actions=[...b.actions,...(b.cases??[]).flatMap(c=>c.actions)];
+  const matches=maps.listModules().flatMap(module=>Object.values(maps.getMap(module).nodes))
+    .filter(node=>node.role===b.role&&actions.every(code=>node.actions.includes(code)));
+  if(matches.length!==1)return;
+  const {module,id}=matches[0];
+  const allowed=enabled&&b.writes.length>0&&(!job.plan||job.plan.writes.length>0);
+  const target=seedTarget(maps,module,id,allowed);
+  if(!target.upstream.length||target.upstream.some(n=>n.cases.some(id=>b.cases?.some(c=>c.id===id))))return;
+  if(!job.plan){
+    if(!job.gaps.length)job.seedTarget=target;
+    return;
+  }
+  // Only declared outputs can replace an otherwise missing input. Runtime
+  // still requires the exact value from Look before the child starts.
+  const map=maps.getMap(module);
+  const keys=new Set(target.upstream.flatMap(n=>Object.keys(map.nodes[n.nodeId].dataCheck?.exportMap??{})));
+  const inputs=job.plan.needed.filter(name=>keys.has(name)&&job.plan!.gaps.includes('缺少测试参数：'+name));
+  const provided=new Set(inputs.map(name=>'缺少测试参数：'+name));
+  if(job.gaps.some(g=>!provided.has(g)))return;
+  job.seedTarget=target;
+  job.seedInputs=inputs;
+  job.plan.gaps=job.plan.gaps.filter(g=>!provided.has(g));
+  job.calibration=job.plan.gaps;
+  job.gaps=job.gaps.filter(g=>!provided.has(g));
+}
+
+export async function buildChecklist(config:Settings,data:Source,input:Request,native?:ReadonlySet<string>,
+                                     maps?:BusinessMapEngine):Promise<ChecklistPlan>{
   if(!isPluginHost(input.host)&&input.executionMode==='assisted')throw new Blocked('本机操作组仅适用于插件清单');
+  if(input.autoSeed&&(!isPluginHost(input.host)||input.executionMode==='native'))
+    throw new Blocked('仅插件的专用执行器或本机操作组可启用自动造数');
   const {ledger}=data;
   const wanted=input.itemIds?new Set(input.itemIds):undefined;
   const items=ledger.items.filter(i=>!wanted||wanted.has(i.id));
@@ -236,6 +277,9 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
     }
   }
   const ordered=order(jobs);
+  if(maps&&isPluginHost(input.host)){
+    for(const job of ordered)attachSeed(job,maps,input.autoSeed===true);
+  }
   return {id:randomUUID(),importId:data.id,created:new Date().toISOString(),request:input,items,jobs:ordered,
     traceability:traceability(data,items,ordered),
     coverage:{...coverage(data.rows),requirements:ledger.requirements.length,rules:Object.keys(ledger.rules).length,items:ledger.items.length}};
@@ -243,13 +287,15 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
 
 export function planSummary(p:ChecklistPlan,detail=false) {
   const jobs=p.jobs;
+  const seedTargets=jobs.flatMap(j=>j.seedTarget&&!j.gaps.length?[{branchId:j.branch.id,...j.seedTarget}]:[]);
   const modes=Object.fromEntries(['dedicated','assisted','native','report'].map(m=>[m,jobs.filter(j=>j.mode===m&&!j.gaps.length&&!j.branch.hold).length]));
   const gaps=jobs.filter(j=>j.gaps.length).map(j=>({id:j.branch.id,gaps:j.gaps}));
   const {byItem,...summary}=p.traceability;
   return {planId:p.id,suite:'acceptance',host:p.request.host,selected:p.items.length,
+    autoSeed:p.request.autoSeed===true,seedTargets,seed:seedPreview(seedTargets),
     traceability:detail?{...summary,byItem}:summary,
     branches:jobs.length,coverage:p.coverage,modes,gaps,held:jobs.filter(j=>j.branch.hold).map(j=>j.branch.id),
     calibration:[...new Set(jobs.flatMap(j=>j.calibration))],
-    ...(detail?{jobs:jobs.map(({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions})=>
-      ({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions}))}:{})};
+    ...(detail?{jobs:jobs.map(({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget})=>
+      ({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget}))}:{})};
 }

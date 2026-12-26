@@ -1,31 +1,42 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { AssertionFailure, Blocked } from '../types.js';
-import type { BusinessMapEngine, PrerequisitePlan } from '../map/resolver.js';
+import type { BusinessMapEngine, PrerequisiteCheckResult } from '../map/resolver.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { LookClient } from '../integrations/index.js';
-import type { Batch, Driver, Look } from './model.js';
+import { assign, type Batch, type Driver, type Look, type Vars } from './model.js';
+import { ensurePrerequisites, seedTarget } from './seeder.js';
 import type { SmokeResult } from '../plans/smoke.js';
 import { smokePageErrors } from '../defect/smoke.js';
 import { runBatch } from './runner.js';
 import { folder } from '../reports/index.js';
+import { Learning, type LearningScope } from '../map/learning.js';
+import { menuEntry } from '../map/menu.js';
+import type { Store } from '../storage/index.js';
 
-/** A smoke probes an existing sample. Missing prerequisites are a plan for the
- * caller, never permission to run the map's create/submit steps. */
-export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,maps:BusinessMapEngine,save:()=>void){
+export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,maps:BusinessMapEngine,save:(critical?:boolean)=>void,store:Store){
   const {module,nodeId,checkNode,page,role,title,path}=b.plan.smoke!;
   const result:SmokeResult=b.smoke={page,nodeId,path};
   const map=maps.getMap(module);
   const scope={orgId:b.config.look.orgId,loginAccount:b.sessions[role].identity};
-  let prerequisites:PrerequisitePlan;
+  let prerequisites:{checks:PrerequisiteCheckResult[];values:Vars};
   const probe=async()=>{
-    try{
-      prerequisites=await maps.resolvePrerequisites(look,{module,targetNodeId:nodeId,vars:scope});
-    }catch{throw new Blocked('Look 未能核实快测前置：'+nodeId)}
-    result.prerequisites=prerequisites.checks.map(({nodeId,status,matchedRows,blockerHint})=>
+    const target=b.plan.smoke!.seedPlan??seedTarget(maps,module,nodeId,false);
+    const prepared=await ensurePrerequisites({target,maps,driver:browser,look,store,config:b.config,host:b.host??'cli',
+      role,session:b.sessions[role],runId:b.id,dir:folder(b),running:()=>b.status==='RUNNING',
+      prefix:b.prefix,
+      bind:(name,identity)=>{b.sessions[name]=identity},
+      update:(summary,pending)=>{
+        result.seed=summary;
+        if(pending)b.pending=pending;
+        else delete b.pending;
+        if(summary.status==='CHECKING')b.phase=pending?'前置造数：'+pending.label:'核对快测前置';
+        save();
+      }});
+    result.prerequisites=prepared.checks.map(({nodeId,status,matchedRows,blockerHint})=>
       ({nodeId,status,matchedRows,blockerHint}));
-    const missing=prerequisites.checks.filter(c=>c.status!=='REUSED');
-    if(!prerequisites.ready||missing.length)
-      throw new Blocked('缺少快测前置，请按拓扑准备：'+missing.map(c=>c.name).join(' → '));
+    if(prepared.summary.blocked)throw new Blocked(prepared.summary.blocked.reason);
+    for(const [key,value] of Object.entries(prepared.values))assign(b.vars,key,value);
+    prerequisites=prepared;
   };
   const database=async()=>{
     const check=map.nodes[checkNode]?.dataCheck;
@@ -41,7 +52,7 @@ export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,map
     try{
       const db=await look.assertDb({mode:'records',name:'smokeVerify',table:check.table,columns:check.columns,
         filters,includeOrgScope:true,expectRowCount:id&&checkNode!==nodeId?{exact:1}:{min:check.minRows}},
-        {...prerequisites.reusedVars,...scope});
+        {...prerequisites.values,...scope});
       result.db.rowCount=db.rowCount;
       result.db.passed=db.passed;
       if(!db.passed)throw new AssertionFailure('快测核库不符');
@@ -74,13 +85,14 @@ export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,map
     if(errors.length)throw new AssertionFailure('页面报错：'+errors[0]);
     if(b.plan.action&&!result.actionObserved)throw new Blocked('未观察到本次目标动作请求：'+b.plan.action+'；请核对触发条件');
   };
+  let pins:LearningScope['publications']=[];
   const checks:Look={
     verifyScope:async()=>{
       try{return await look.verifyScope()}
       catch{throw new Blocked('Look 未能核实快测项目与应用范围')}
     },
     verifyPublication:async(actions,source)=>{
-      try{return await look.verifyPublication(actions,source)}
+      try{return pins=await look.verifyPublication(actions,source)}
       catch{throw new Blocked('Look 未能核实快测动作的发布版：'+actions.join('、'))}
     },
     check:async name=>{
@@ -94,11 +106,30 @@ export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,map
     }
   };
   const driver:Driver={
+    diagnosticPage:browser.diagnosticPage?.bind(browser),abortLane:browser.abortLane?.bind(browser),
+    requestHuman:browser.requestHuman?.bind(browser),
+    waitForHandback:browser.waitForHandback?.bind(browser),
     session:browser.session.bind(browser),screenshot:browser.screenshot.bind(browser),
     readTasks:browser.readTasks.bind(browser),executeBatch:browser.executeBatch.bind(browser),
     execute:async(as,step)=>{
-      if(step.action==='open'&&step.component===page&&!b.config.browser.pages[page])
-        return browser.openMenu(as,page,title).then(()=>undefined);
+      if(step.action==='open'&&step.component===page&&!b.config.browser.pages[page]){
+        const aliases=menuEntry(page,module)?.aliases??[];
+        const configured=aliases.find(k=>b.config.navigation[k]?.length||b.config.browser.pages[k]);
+        if(configured){
+          const nav=b.config.navigation[configured];
+          if(!nav?.length)return browser.execute(as,{action:'open',component:configured});
+          await browser.assertClean(as);
+          for(const action of nav)await browser.execute(as,action);
+          return;
+        }
+        const {projectId,appId,orgId}=b.config.look;
+        const cache=new Learning(store).menu({environment:b.config.environment,origin:new URL(b.config.browser.baseUrl).origin,
+          projectId,appId,orgId,role:as,identity:b.sessions[as].identity,host:b.host??'cli',
+          mode:b.plan.executionMode??'dedicated',branchId:nodeId,runId:b.id,publications:pins},module,page,
+          ()=>{const metrics=b.metrics??={};metrics.menuHits=(metrics.menuHits??0)+1});
+        await browser.openMenu(as,page,title,module,cache);
+        return;
+      }
       return browser.execute(as,step);
     }
   };

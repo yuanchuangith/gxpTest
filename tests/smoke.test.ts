@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { Settings } from '../src/config.js';
@@ -23,7 +23,49 @@ const action='UnhVyDLx',page='newdocument',role='drafter';
 const detail='gxp_dms_document_change_detailed';
 const identity='<span id="user">yuan1</span><span id="org">演示</span><span id="orgId">O</span>';
 
-async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|'foreign'|'denied'){
+it('只读规划异步预热无头进程和单条 Look 连接，不访问业务页、不登录、不查库',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-plan-warm-'));
+  dispose.push(()=>rmSync(dir,{recursive:true,force:true,maxRetries:3}));
+  vi.stubEnv('CPMTEST_HOME',dir);
+  vi.stubEnv('CPMTEST_CREDENTIALS_FILE',join(dir,'credentials.local.json'));
+  vi.resetModules();
+  const requests:string[]=[];
+  const baseUrl=await listen((req,res)=>{requests.push(req.url!);res.end()});
+  const config=JSON.parse(readFileSync('config/environments.example.json','utf8'));
+  config.look.root=dir;
+  Object.assign(config.browser,{baseUrl,allowedOrigins:[baseUrl],pages:{newdocument:'/new'},headless:true});
+  config.navigation={};
+  writeFileSync(join(dir,'config.json'),JSON.stringify(config));
+  mkdirSync(join(dir,'scripts'));
+  writeFileSync(join(dir,'scripts','start_mcp.mjs'),`
+    import {createInterface} from 'node:readline';
+    import {appendFileSync} from 'node:fs';
+    createInterface({input:process.stdin}).on('line',line=>{
+      const {method,id,params}=JSON.parse(line);
+      appendFileSync('methods.log',method+'\\n');
+      if(method==='initialize')console.log(JSON.stringify({jsonrpc:'2.0',id,result:{
+        protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'offline',version:'1'}
+      }}));
+    });
+  `);
+  const {Service}=await import('../src/daemon/service.js');
+  const svc=new Service();
+  dispose.push(async()=>{await svc.handle({op:'stop'})});
+  const warm=vi.spyOn(svc.driver,'prewarm');
+  const login=vi.spyOn(svc.driver,'openTestBrowser');
+  for(const target of [{page},{action}])await svc.handle({host:'codex',op:'plan',suite:'smoke',...target});
+  expect(warm).toHaveBeenCalled();
+  await warm.mock.results[0].value;
+  const file=join(dir,'methods.log');
+  await vi.waitFor(()=>expect(existsSync(file)&&readFileSync(file,'utf8').includes('notifications/initialized')).toBe(true),
+    {timeout:6000});
+  expect(readFileSync(file,'utf8').trim().split('\n')).toEqual(['initialize','notifications/initialized']);
+  expect(login).not.toHaveBeenCalled();
+  expect(svc.driver.hasOpenSessions()).toBe(false);
+  expect(requests).toEqual([]);
+},20000);
+
+async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|'foreign'|'denied',parallel=false){
   const dir=mkdtempSync(join(tmpdir(),'gxp-smoke-'));
   dispose.push(()=>rmSync(dir,{recursive:true,force:true,maxRetries:5}));
   vi.stubEnv('CPMTEST_HOME',dir);
@@ -47,11 +89,16 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});
     if(path==='/'){
       if(failure==='denied')return res.end(identity.replace('yuan1','Yuan'));
+      if(parallel)return res.end(`<!doctype html>
+        <form onsubmit="event.preventDefault();this.remove();user.textContent=localStorage.account=this.elements.username.value;user.hidden=false">
+          <input name="username"><input type="password"><button type="submit">登 录</button>
+        </form>${identity.replace('id="user"','hidden id="user"')}
+        <script>if(localStorage.account){document.querySelector('form').remove();user.textContent=localStorage.account;user.hidden=false}</script>`);
       return res.end(`<!doctype html><form onsubmit="event.preventDefault();this.hidden=true;user.hidden=false">
         <input name="username"><input type="password"><button type="submit">登 录</button>
       </form>${identity.replace('id="user"','hidden id="user"')}`);
     }
-    res.end(`<!doctype html>${identity}${path==='/new'?`
+    res.end(`<!doctype html>${identity}${parallel?'<script>user.textContent=localStorage.account</script>':''}${path==='/new'?`
       <main class="pageContainer_newdocument--01">
         <button hidden data-component-key="DocChangeDetailId" id="pick">文件编号</button>
         <button data-component-key="submit" onclick="fetch('/write',{method:'POST'})">提交</button>
@@ -75,8 +122,9 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     orgIdSelector:'#orgId',roles:{drafter:{account:'test',identity:'yuan1'},qa:{account:'qa',identity:'yuan2'}}});
   cfg.automation={accountId:'yuan1',allowSelfReview:true,allowedAccounts:['yuan1','yuan2'],
     excludedAccounts:['yuan'],dualSignAccounts:['Yuan','yuan1','yuan2']};
+  if(parallel)cfg.automation.parallel={maxConcurrency:2,lanes:[]};
   writeFileSync(join(dir,'credentials.local.json'),JSON.stringify({roles:{
-    drafter:{username:'yuan1',password:canary},qa:{username:'Yuan',password:canary}
+    drafter:{username:'yuan1',password:canary},qa:{username:parallel?'yuan2':'Yuan',password:canary}
   }}));
   delete cfg.browser.orgHoverSelector;
   delete cfg.browser.pageSelector;
@@ -87,6 +135,7 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
   const svc=new Service();
   dispose.push(async()=>{await svc.handle({op:'stop'})});
   const look={
+    fork:vi.fn(()=>({...look})),
     currentScope:vi.fn().mockResolvedValue({project_id:'PR',app_id:'APP'}),
     verifyScope:vi.fn(),setOrgId:vi.fn(),getOrgId:()=> 'O',
     verifyPublication:vi.fn(async(names:string[])=>names.map(code=>({
@@ -118,8 +167,48 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     expect(JSON.stringify([result,...files]).includes(canary)).toBe(false);
     return result;
   };
-  return {plan,task,start,call,status,report,look,requests,canary};
+  return {plan,task,start,call,status,report,look,requests,canary,svc};
 }
+
+it('真实双路 smoke 独立登录、无重复派发，第三批排队可取消且不影响当前两条泳道',async()=>{
+  const {svc,plan,start,call,task,status,report,look,requests}=await fixture('codex',undefined,true);
+  const prewarm=vi.spyOn(svc.driver,'prewarm');
+  const ready=Promise.withResolvers<void>(),gate=Promise.withResolvers<void>();
+  const check=look.assertDb.getMockImplementation()!;
+  const accounts=new Set<string>();
+  look.assertDb.mockImplementation(async(spec,vars)=>{
+    accounts.add(vars.loginAccount);
+    if(accounts.size===2)ready.resolve();
+    await gate.promise;
+    return check(spec,vars);
+  });
+  const [p,q,r]=await Promise.all([plan({page}),plan({action}),plan({page})]);
+  expect(prewarm).toHaveBeenCalled();
+  expect(requests).toEqual([]);
+  expect(svc.driver.hasOpenSessions()).toBe(false);
+  const [a,b,duplicate]=await Promise.all([start(p.planId),start(q.planId),start(p.planId)]);
+  expect(a).toMatchObject({lane:'W1',batch:expect.stringMatching(/^W1-CPMTEST-/)});
+  expect(b).toMatchObject({lane:'W2',batch:expect.stringMatching(/^W2-CPMTEST-/)});
+  expect(duplicate.runId).toBe(a.runId);
+  try{
+    await ready.promise;
+    expect([...accounts].sort()).toEqual(['yuan1','yuan2']);
+    const third=await start(r.planId);
+    await vi.waitFor(()=>expect(svc.leases.snapshot().waiting).toHaveLength(1),{timeout:2000});
+    expect(svc.leases.snapshot().held.map(h=>h.account).sort()).toEqual(['yuan1','yuan2']);
+    await task({action:'cancel',taskId:r.planId});
+    expect(await status(third.runId)).toMatchObject({status:'STOPPED'});
+    expect(svc.leases.snapshot().waiting).toEqual([]);
+  }finally{gate.resolve()}
+  const results=await Promise.all([status(a.runId),status(b.runId)]);
+  expect(results.map(r=>r.passed)).toEqual([true,true]);
+  expect(look.fork).toHaveBeenCalledTimes(2);
+  expect(look.assertDb).toHaveBeenCalledTimes(2);
+  expect(svc.leases.snapshot()).toEqual({held:[],waiting:[]});
+  expect((await report(a.runId)).status).toBe('FINISHED');
+  expect((await call({op:'failures',taskId:q.planId})).results).toEqual([]);
+  expect(requests.filter(p=>p==='GET /new')).toHaveLength(2);
+},25000);
 
 it.each([
   {host:'codex',target:{action},executionMode:'dedicated'},
@@ -134,7 +223,13 @@ it.each([
   expect(readiness.automation).toEqual({accountId:'yuan1',allowSelfReview:true,
     allowedAccounts:['yuan1','yuan2'],excludedAccounts:['yuan'],dualSignAccounts:['yuan1','yuan2']});
   expect(JSON.stringify(readiness).includes(canary)).toBe(false);
-  const p=await plan({...target,executionMode});
+  const p=await plan({...target,executionMode,autoSeed:executionMode==='assisted'});
+  expect(p.seed).toMatchObject({status:'PLANNED',created:[],reused:[],auditCount:0,
+    planned:executionMode==='assisted'?['dms.doc_change_new']:[]});
+  if(executionMode==='assisted'){
+    expect(p.seed.recipes).toMatchObject([{caseId:'T01',gaps:expect.arrayContaining(['待配置审批节点：change'])}]);
+    expect(p.gaps).toEqual([]);
+  }
   expect(p).toMatchObject({planId:p.id,executionMode,smoke:{page,nodeId:'dms.doc_new',marker:'DocChangeDetailId'}});
   expect(requests).toEqual([]);
   const first=await start(p.planId);
@@ -148,6 +243,8 @@ it.each([
   expect(runId).toBeTruthy();
   const result=await status(runId);
   expect(result).toMatchObject({passed:true,totals:{PASSED:1},smoke:{db:{passed:true,rowCount:1,table:detail}}});
+  expect(result.smoke.seed).toMatchObject({status:'READY',reused:['dms.doc_change_new'],created:[],auditCount:0});
+  expect((await start(p.planId)).seed).toEqual(result.smoke.seed);
   if('action' in target)expect(result.smoke.actionObserved).toBe(true);
   expect(look.probeDataCheck.mock.calls.some(([check])=>check.table===detail)).toBe(true);
   expect(look.assertDb).toHaveBeenCalledTimes(1);

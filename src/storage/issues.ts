@@ -24,6 +24,7 @@ export const issueCommand = z.discriminatedUnion('kind', [
 
 type State = z.infer<typeof state>;
 interface Finding {
+  diagnostic?:Batch['diagnostic'];
   title:string;
   actual:string;
   expected?:string;
@@ -87,12 +88,13 @@ export class IssueLog {
     return issue;
   }
 
+  list(input:Extract<z.infer<typeof issueCommand>,{kind:'list'}>){
+    return this.store.issues<StoredIssue>(input).map(readIssue).filter(issue =>
+      input.category ? issue.category === input.category : !!input.issueId || issue.category !== 'script'
+    );
+  }
   handle(input:z.infer<typeof issueCommand>) {
-    if(input.kind==='list') {
-      return this.store.issues<StoredIssue>(input).map(readIssue).filter(issue =>
-        input.category ? issue.category === input.category : !!input.issueId || issue.category !== 'script'
-      );
-    }
+    if(input.kind==='list')return this.list(input);
     if(input.kind==='update'){
       const issue=readIssue(this.store.get<StoredIssue>('issue',input.issueId));
       issue.updatedAt=new Date().toISOString();
@@ -118,6 +120,7 @@ export class IssueLog {
     result.issueId=this.create({
       title:result.title,actual:result.message || outcome,outcome,caseId:result.id,runId,batch,
       role,actions,step:'step' in result ? result.step : result.failedStep,
+      diagnostic:'diagnostic' in result?result.diagnostic:undefined,
       defectCategory:'defect' in result ? result.defect?.category : undefined,
       report:path.join(dir,'index.html'),
       screenshot:result.screenshot && path.join(dir,result.screenshot)
@@ -135,7 +138,7 @@ export class IssueLog {
        !run.results.some(r=>r.status==='BLOCKED'||r.status==='UNVERIFIED')){
       run.issueId=this.create({
         title:run.plan.suite+' 批次阻塞',actual:run.message || '执行器未进入用例',
-        outcome:'BLOCKED',runId:run.id,batch:run.batch,report:path.join(dir,'index.html')
+        outcome:'BLOCKED',runId:run.id,batch:run.batch,report:path.join(dir,'index.html'),diagnostic:run.diagnostic
       }).issueId;
     }
   }
@@ -144,6 +147,13 @@ export class IssueLog {
     for(const result of run.results) {
       this.capture(result,run.runId,run.batch,run.reportDir,result.role,result.actions);
     }
+  }
+
+  attachDiagnostic(issueId:string,diagnostic:NonNullable<Finding['diagnostic']>){
+    const issue=readIssue(this.store.get<StoredIssue>('issue',issueId));
+    if(issue.diagnostic?.path===diagnostic.path)return;
+    issue.diagnostic=diagnostic;
+    this.store.put('issue',issueId,issue);
   }
 
   recordAcceptance(data:Pick<Finding,'title'|'actual'|'expected'|'runId'|'caseId'|'role'|'actions'|'outcome'|'report'|'category'>) {

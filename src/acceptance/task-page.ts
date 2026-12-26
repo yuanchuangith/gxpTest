@@ -1,6 +1,7 @@
 import { Blocked, key, type UiStep } from '../types.js';
 import { auditRoles } from '../adapters/business.js';
 import { component, Learning, type Discovery } from '../map/learning.js';
+import { menuEntry } from '../map/menu.js';
 import type { LookClient } from '../integrations/index.js';
 import type { Current, TaskState } from './state.js';
 import { learningScope, type Runtime } from './dedicated.js';
@@ -27,6 +28,7 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
   const driver=runtime.browser().forTask(components,audits);
   const observed=new Map<string,Discovery>();
   const cache=new Map<string,Published>();
+  const moduleOf=(page:string)=>menuEntry(page)?.module??(c.id.startsWith('E')?'rms':'dms');
   let route:string|undefined;
 
   async function metadata(page:string){
@@ -47,12 +49,15 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
   async function discover(page:string){
     const scan=await driver.discover(role);
     const containers=scan.frames.flatMap(f=>f.pages).filter((n):n is string=>!!n);
-    const matches=containers.filter(n=>n.split('--')[0]==='pageContainer_'+page);
+    const canonical=menuEntry(page,moduleOf(page))?.route??page;
+    const matches=containers.filter(n=>[page,canonical].some(key=>n.split('--')[0]==='pageContainer_'+key));
     if(containers.length&&!matches.length)throw new Blocked('当前窗口未显示目标页面：'+page);
-    route=page;
+    if(matches.length>1)throw new Blocked('当前窗口显示多个目标页面：'+page);
+    if(route!==canonical)for(const k of active)reset(k);
+    route=canonical;
     const controls=scan.frames.flatMap(f=>f.controls)
       .filter(v=>v.visible&&v.key&&stable(v.key)&&(!matches.length||matches.includes(v.container??'')));
-    const meta=await metadata(page).catch(()=>undefined);
+    const meta=await metadata(canonical).catch(()=>undefined);
     const published=meta?.actions.flatMap(a=>a.components.filter(v=>stable(v.key)&&!sensitive.test(v.label))
       .map(v=>({key:v.key,label:v.label?.slice(0,100),type:v.type,action:a.code})))??[];
     return {page,visible:controls.slice(0,60).map(({key,kind})=>({key,kind})),
@@ -61,16 +66,20 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
   }
 
   async function open(page:string){
-    const path=config.navigation[page];
+    const module=moduleOf(page);
+    const canonical=menuEntry(page,module)?.route??page;
+    const path=config.navigation[page]??config.navigation[canonical];
     if(path?.length){
       await driver.assertClean(role);
       for(const step of path)await driver.execute(role,step);
-    }else if(config.browser.pages[page])await driver.execute(role,{action:'open',component:page});
-    else{
-      const map=runtime.maps?.getMap(c.id.startsWith('E')?'rms':'dms').pages[page];
-      await driver.openMenu(role,page,map?.title);
+    }else if(config.browser.pages[page]||config.browser.pages[canonical]){
+      await driver.execute(role,{action:'open',component:config.browser.pages[page]?page:canonical});
+    }else{
+      const hint=runtime.maps?.getMap(module).pages[canonical];
+      const menu=learner.menu(scope(),module,page,()=>count(t,'mappingHits'));
+      await driver.openMenu(role,page,hint?.title,module,menu);
     }
-    route=page;
+    route=canonical;
     for(const k of active)reset(k);
   }
 
@@ -80,18 +89,20 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
   }
 
   async function locate(steps:UiStep[]){
+    const matches=new Map<string,Discovery>();
     const requested=steps.filter(s=>!active.has(s.component)||s.write);
-    if(!requested.length)return;
+    if(!requested.length)return matches;
     for(const {component:k} of requested){
       const existing=base[k];
       if(existing?.selector||existing?.scope||existing?.frame)continue;
       if(learned[k])components[k]={...existing,...learned[k]};
     }
     const found=await driver.discoverLearning(role,requested);
+    for(const d of found)matches.set(d.control,d);
     const missing:UiStep[]=[];
     for(const s of requested){
       const k=s.component;
-      const match=found.find(d=>d.control===k);
+      const match=matches.get(k);
       if(learned[k]&&components[k]?.selector===learned[k].selector){
         if(match){count(t,'mappingHits');active.add(k);continue}
         // This is still only a locator probe. No browser interaction has been dispatched.
@@ -100,7 +111,7 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
       }else if(match)use(match);
       else if(!base[k]?.selector)missing.push(s);
     }
-    if(!missing.length)return;
+    if(!missing.length)return matches;
     if(!route){
       const pages=(await driver.visiblePages(role)).map(v=>v.slice('pageContainer_'.length).split('--')[0])
         .filter(v=>stable(v)&&!['top','left','bottom'].includes(v));
@@ -110,7 +121,7 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
       // A direct label or configured control is still usable when a route has no Look page.
       await metadata(route).catch(()=>undefined);
     }
-    const hints=route?runtime.maps?.getMap(c.id.startsWith('E')?'rms':'dms').pages[route]:undefined;
+    const hints=route?runtime.maps?.getMap(moduleOf(route)).pages[route]:undefined;
     const published=route?cache.get(route)?.actions.flatMap(a=>a.components):undefined;
     for(const s of missing){
       const k=s.component;
@@ -121,7 +132,8 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
       if(label&&!sensitive.test(label))components[k]={...base[k],label};
     }
     const retry=await driver.discoverLearning(role,missing);
-    for(const d of retry)use(d);
+    for(const d of retry){matches.set(d.control,d);use(d)}
+    return matches;
   }
 
   function use(d:Discovery){
@@ -133,8 +145,8 @@ export function taskPage(runtime:Runtime,t:TaskState,c:Current,role:string){
   }
 
   async function writeTarget(step:UiStep,objectId:string){
-    await locate([step]);
-    const [target]=await driver.discoverLearning(role,[step]);
+    // A write always probes the current object, even for a warm selector.
+    const target=(await locate([step])).get(step.component);
     if(!target||target.kind!=='button'||target.objectId!==objectId)
       throw new Blocked('写入按钮与当前单据无法唯一关联：'+step.component);
     const meta=await metadata(target.page);

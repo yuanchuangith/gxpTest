@@ -130,6 +130,7 @@ export function writeDynamicReport(summary: DynamicRunSummary): { html: string; 
         Math.round((r.durationMs / maxCaseMs) * 100)
       )}%"></span></div>
         ${r.message ? `<p class="err-msg">${esc(r.message)}</p>` : ''}
+        ${r.diagnostic?.path?`<p>${esc(r.diagnostic.summary)} · <a href="${esc(path.relative(summary.reportDir,r.diagnostic.path).split(path.sep).join('/'))}">查看诊断</a></p>`:''}
         ${shotHtml}
         ${renderDefectCard(r)}
         ${renderDbTable(r)}

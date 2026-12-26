@@ -44,6 +44,7 @@ async function setup(codes=['CdeJBste','RdnrbHhJ']){
   vi.stubEnv('CPMTEST_CREDENTIALS_FILE',join(dir,'credentials.local.json'));vi.resetModules();
   const {Service}=await import('../src/daemon/service.js');
   const look={
+    fork(){return {...this}},
     resolveOrgByName:vi.fn().mockResolvedValue('O'),verifyScope:vi.fn(),setOrgId:vi.fn(),check:vi.fn(),discover:vi.fn(),
     verifyPublication:vi.fn().mockResolvedValue(actions.map(r=>({code:r.code,refId:r.ref_id,designId:published,evidence:'published_baseline'})))
   };
@@ -81,6 +82,24 @@ async function setup(codes=['CdeJBste','RdnrbHhJ']){
   return {plan,task,begin,restart,call,checklist,look,context,source,manualCases,driver:()=>service.driver};
 }
 const facts={id:'UAT-test',controls:['grade'],before:'N',after:'N',type:'pageRecord',extended:false,allowed:['edit'],observed:['edit']};
+it('仅为清单内唯一可执行目标计划造数；保留只读、专用备样链和原生边界',async()=>{
+  const {source,manualCases,checklist,call}=await setup([
+    'UnhVyDLx','x3QippJQ','VNki5Sut','cmhMQ2ss','aI0sWVQt','CdeJBste','RdnrbHhJ']);
+  writeFileSync(checklist,content+'- [ ] **B1.2 只读检查（P-02）。**\n- [ ] **B2 切换（D-02）。**\n- [ ] **B23 图纸（D-02）。**\n');
+  writeFileSync(manualCases,'| D-08 | 属性 | 不变 |\n| P-02 | 核对 | 等级 |\n| D-02 | 检查 | 类型 |\n');
+  const {importId}=await call({op:'import',source,checklist,manualCases});
+  const plan={op:'plan',suite:'acceptance',importId};
+  expect((await call(plan)).seed.planned).toEqual([]);
+  const active=await call({...plan,autoSeed:true});
+  expect(active.seedTargets.map((target:any)=>[target.branchId,target.autoSeed])).toEqual([
+    ['B1.2.new',false],['B1.2.revision',false],['B23.drawing',true]
+  ]);
+  expect(active.seed.planned).toEqual(['dms.doc_change_new']);
+  const unavailable=await call({...plan,itemIds:['B23'],executionMode:'dedicated',autoSeed:true});
+  expect(unavailable.gaps).toHaveLength(1);
+  expect(unavailable.seedTargets).toEqual([]);
+  await expect(call({...plan,executionMode:'native',autoSeed:true})).rejects.toThrow('专用执行器');
+});
 it('原生入口拦截策略排除的实际身份与办理人，策略变化后不恢复禁用账号的待核写入',async()=>{
   const {plan,task,context,look,restart,source}=await setup();
   const {planId,taskId}=await plan();
@@ -284,6 +303,7 @@ it.each([['codex','yuan1'],['antigravity','yuan1'],['codex','yuan'],['antigravit
   const p=await plugin({op:'plan',suite:'acceptance',importId});
   expect(p.modes).toMatchObject({dedicated:1,assisted:4,native:0});
   const browser=driver();
+  vi.spyOn(browser,'forLane').mockReturnValue(browser);
   const open=vi.spyOn(browser,'openTestBrowser').mockResolvedValue({
     role:'drafter',loggedIn:true,readyForLogin:true,reused:false,headless:true,background:true,autoLoginAttempted:true
   });

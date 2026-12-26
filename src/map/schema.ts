@@ -148,7 +148,11 @@ export const businessNodeSchema = z.object({
     supported: z.boolean().default(false),
     adminRequired: z.boolean().default(false),
     blockerHint: z.string().optional(),
-    steps: z.array(dynamicStepSchema).default([]),
+    // Only curated prerequisites may reference a reviewed suite. This is not
+    // a new action on the dynamic MCP browser interface.
+    steps: z.array(z.union([dynamicStepSchema,z.object({
+      action:z.literal('runCase'),caseId:key
+    }).strict()])).default([]),
     verifyAfterSeed: dbAssertionSpecSchema.optional()
   }).default({ supported: false, adminRequired: false, steps: [] }),
   nextNodes: z.array(z.string()).default([])

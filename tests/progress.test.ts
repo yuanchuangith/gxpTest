@@ -92,3 +92,35 @@ it('原生观察与批次隔离；宿主、用例及状态有边界，不复制�
     expect(JSON.stringify(next)).not.toContain('do-not-publish');
   }finally{store.close();rmSync(tmp,{recursive:true,force:true})}
 });
+
+it('画面端点只接受本机、当前令牌和两个测试账号，终态停流且不回放图像',async()=>{
+  const p=projectRun(await project());
+  const viewers=new Set<string>();
+  const hub=new ProgressHub(undefined,(id,user,send)=>{
+    viewers.add(id+user);
+    send({state:'idle'});
+    return ()=>viewers.delete(id+user);
+  });
+  try{
+    const url=(await hub.url(p))!,live=url+'/live/yuan1';
+    const invalid=[url+'/live/yuan',url+'/live/yuan20',url+'/live/Yuan1',live+'?input=1',url+'1/live/yuan1'];
+    for(const path of invalid)expect((await fetch(path)).status).toBe(404);
+    expect((await fetch(live,{method:'POST'})).status).toBe(404);
+    expect((await fetch(live,{headers:{Origin:'https://other.invalid'}})).status).toBe(404);
+    const host=await new Promise<number|undefined>(resolve=>{
+      request(live,{headers:{Host:'localhost'}},response=>{resolve(response.statusCode);response.resume()}).end();
+    });
+    expect(host).toBe(404);
+    const native=await hub.url({...p,id:'native',mode:'native'});
+    expect((await fetch(native+'/live/yuan2')).status).toBe(404);
+    expect(viewers.size).toBe(0);
+    const stream=await fetch(live);
+    expect(stream.headers.get('cache-control')).toContain('no-store');
+    expect(viewers).toEqual(new Set([p.id+'yuan1']));
+    p.status='FINISHED';p.seq++;
+    hub.publish(p);
+    expect(viewers.size).toBe(0);
+    expect(await stream.text()).toBe('data: {"state":"idle"}\n\n');
+    expect((await fetch(live)).status).toBe(404);
+  }finally{hub.close()}
+});

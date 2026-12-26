@@ -112,7 +112,7 @@
     },
     "timeoutMs": 10000,
     "channel": "chrome",
-    "headless": false,
+    "headless": true,
     "roles": {
       "drafter": {
         "account": "drafter",

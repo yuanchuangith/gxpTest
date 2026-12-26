@@ -25,10 +25,10 @@ function fixture() {
   const db=new DatabaseSync(':memory:');
   db.exec([
     'CREATE TABLE org_user(user_id,user_account)',
-    "INSERT INTO org_user VALUES('actor','yuan')",
+    "INSERT INTO org_user VALUES('actor','qaPilot')",
     'CREATE TABLE gxp_dms_flow_document_change(id,orgId,creatorId,incident,flow_status,isDeleted)',
     "INSERT INTO gxp_dms_flow_document_change VALUES('change','O','actor','100','completed',0)",
-    'CREATE TABLE gxp_dms_document_change_detailed(id,ref_id,orgId,isDeleted,doc_change_status,review_type,is_form,file_code,doc_id)',
+    'CREATE TABLE gxp_dms_document_change_detailed(id,ref_id,orgId,isDeleted,doc_change_status,pre_review_type,is_form,file_code,doc_id)',
     "INSERT INTO gxp_dms_document_change_detailed VALUES('detail','change','O',0,'pendingExecution','fileAddition','Y','UAT-OFF-M',NULL)",
     'CREATE TABLE gxp_dms_flow_new_document(id,orgId,creatorId,change_id,doc_change_detail_id,flow_status,incident,isDeleted,file_code,is_form,form_type,risk_level,allow_extend_edit)',
     'CREATE TABLE gxp_dms_form(id,ref_id,orgId,isDeleted,form_code,form_name,new_form_name,form_type,risk_level,delete_status,allow_extend_edit,copy_ref_id,creationTime,form_file_id,form_ver_id)',
@@ -64,7 +64,7 @@ function fixture() {
       "INSERT INTO gxp_dms_form SELECT 'd'||id,'draft',orgId,0,form_code,form_name,NULL,form_type,risk_level,'normal',NULL,id,creationTime,'file'||id,'version'||id FROM gxp_dms_form WHERE ref_id='detail'");
   };
   const rows=new Records(reader,scope,'O');
-  const vars:Values={loginAccount:'yuan',newRecordId:'draft',a4SourceDetailId:'detail'};
+  const vars:Values={loginAccount:'qaPilot',newRecordId:'draft',a4SourceDetailId:'detail'};
   const check=async (name:string,values=vars)=>checkDmsAcceptance(rows,'dms.a4.'+name,values);
   const apply=async(name:string)=>Object.assign(vars,await check(name));
   return {db,saveDraft,rows,vars,check,apply,reader,scope};
@@ -73,7 +73,7 @@ function fixture() {
 function revisionFixture() {
   const {db,rows,reader,scope}=fixture();
   db.exec([
-    "UPDATE gxp_dms_document_change_detailed SET review_type='fileRevision',doc_id='old'",
+    "UPDATE gxp_dms_document_change_detailed SET pre_review_type='fileRevision',doc_id='old'",
     'ALTER TABLE gxp_dms_form ADD COLUMN form_version',
     "UPDATE gxp_dms_form SET allow_extend_edit=CASE id WHEN '1' THEN 'Y' ELSE 'N' END,copy_ref_id='o'||id,form_file_id='file'||id,form_ver_id='content'||id,form_version='1.0'",
     "INSERT INTO gxp_dms_form SELECT 'o'||id,'prior',orgId,0,form_code,form_name,NULL,form_type,risk_level,delete_status,allow_extend_edit,NULL,creationTime,form_file_id,form_ver_id,form_version FROM gxp_dms_form WHERE ref_id='detail'",
@@ -85,7 +85,7 @@ function revisionFixture() {
     "INSERT INTO gxp_dms_document SELECT 'doc'||id,'O',0,id,'recordDocument','800','effective',form_code,form_version,form_file_id,form_ver_id,form_type,allow_extend_edit,'main','1.0' FROM gxp_dms_form WHERE ref_id='prior'",
     "UPDATE gxp_dms_form SET form_version='0.1' WHERE ref_id='prior'"
   ].join(';'));
-  const vars:Values={loginAccount:'yuan',b4FileCode:'UAT-OFF-M',b5FileCode:'UAT-OFF-M',b7FileCode:'UAT-OFF-M'};
+  const vars:Values={loginAccount:'qaPilot',b4FileCode:'UAT-OFF-M',b5FileCode:'UAT-OFF-M',b7FileCode:'UAT-OFF-M'};
   const upgrade=()=>db.exec("UPDATE gxp_dms_form SET allow_extend_edit='Y',form_ver_id='upgrade2',form_version='2.0' WHERE id='d2'");
   const release=()=>db.exec([
     "UPDATE gxp_dms_flow_document_revision SET incident='900',flow_status='completed'",
@@ -99,7 +99,7 @@ function revisionFixture() {
 
 it('B4/B5/B7 缺编号时仅用唯一隔离来源，返回实际编号；B5 不得在重开后再找一份',async()=>{
   const {db,rows,upgrade,release}=revisionFixture();
-  const who={loginAccount:'yuan'};
+  const who={loginAccount:'qaPilot'};
   const check=(name:string,vars:Values=who)=>checkDmsAcceptance(rows,name,vars);
   try {
     const b4=await check('dms.b4.lineage');
@@ -130,7 +130,7 @@ it('B4/B5/B7 缺编号时仅用唯一隔离来源，返回实际编号；B5 不�
 
 it('候选按来源结构区分；重复时即使另一候选结果错误也不按成功值、时间或位置选取',async()=>{
   const {db,rows,upgrade,release}=revisionFixture();
-  const who={loginAccount:'yuan'};
+  const who={loginAccount:'qaPilot'};
   const check=(name:string,vars:Values=who)=>checkDmsAcceptance(rows,name,vars);
   try {
     db.exec([
@@ -155,7 +155,7 @@ it('候选按来源结构区分；重复时即使另一候选结果错误也不�
 
 it('修订有其他在途、已发起历史或查询截断时，不得把当前行当作唯一孤立样本',async()=>{
   const {db,rows,reader,scope}=revisionFixture();
-  const who={loginAccount:'yuan'};
+  const who={loginAccount:'qaPilot'};
   try {
     db.exec("INSERT INTO gxp_dms_flow_document_revision VALUES('other','O','other-actor','901','inprocess',0,'change','other-detail','old','UAT-OFF-M','pageRecord','Y')");
     await expect(checkDmsAcceptance(rows,'dms.b4.lineage',who)).rejects.toThrow('其他在途');
@@ -196,7 +196,7 @@ it('DMS 命名断言只收固定阶段和业务键，不接受外传 SQL、变�
 it('dmsA4Draft 绑定两次真实读取；外部与任务、其他账号、机构、草稿和新会话不能共享基线',async()=>{
   const {db,saveDraft,reader}=fixture();
   const client=offlineLook(reader);
-  const who={orgId:'O',loginAccount:'yuan'};
+  const who={orgId:'O',loginAccount:'qaPilot'};
   const first={template:'dmsA4Draft',fileCode:'UAT-OFF-M',draftId:'draft',sourceDetailId:'detail',stage:'bothBlank'} as const;
   try {
     saveDraft();
@@ -228,7 +228,7 @@ it('test_task.check 锁定分支、对象和 runId，数据库观察本身不登
   const {db,saveDraft,reader}=fixture();
   const client=offlineLook(reader);
   const t:Current={id:'A4.children',runId:randomUUID(),receipts:[]};
-  const context={role:'drafter',identity:'yuan',orgId:'O',orgName:'测试机构',origin:'http://localhost'};
+  const context={role:'drafter',identity:'qaPilot',orgId:'O',orgName:'测试机构',origin:'http://localhost'};
   const first={template:'dmsA4Draft',fileCode:'UAT-OFF-M',draftId:'draft',sourceDetailId:'detail',stage:'bothBlank'};
   const taskId=randomUUID();
   const check=(current:Current,db:unknown,objectId='draft')=>{
@@ -255,7 +255,7 @@ it('test_task.check 锁定分支、对象和 runId，数据库观察本身不登
 it('dmsB4Lineage 与 dmsB5Reopen 分别要求未改值及 N→Y 草稿，按登录账号与主编号唯一核对',async()=>{
   const {db,reader,upgrade,release}=revisionFixture();
   const client=offlineLook(reader);
-  const who={orgId:'O',loginAccount:'yuan'};
+  const who={orgId:'O',loginAccount:'qaPilot'};
   const first={template:'dmsB4Lineage',fileCode:'UAT-OFF-M'} as const;
   const second={template:'dmsB5Reopen',fileCode:'UAT-OFF-M'} as const;
   try {
@@ -277,7 +277,7 @@ it('B4：只从指定起草账号和测试编号读取，交叉复制或两段�
     expect(result).toEqual({revisionRecordId:'rev',b4FileCode:'UAT-OFF-M',changeRevisionDetailId:'detail',b4ChildYId:'d1',b4ChildNId:'d2'});
     vars.loginAccount='other';
     await expect(check('dms.b4.lineage')).rejects.toThrow(Blocked);
-    vars.loginAccount='yuan';
+    vars.loginAccount='qaPilot';
     for (const change of ["copy_ref_id='1' WHERE id='d2'","form_name='错名' WHERE id='2'",
       "form_ver_id='content2' WHERE id='d1'","allow_extend_edit='N' WHERE id='1'"]) {
       db.exec('BEGIN;UPDATE gxp_dms_form SET '+change);
@@ -393,8 +393,8 @@ function batch():Batch {
   return {id:'offline',task:{id:'task',branchId:'A4.children'},batch:'OFF',config:cfg,plan:{
     id:'plan',createdAt:at,host:'codex',executionMode:'dedicated',suite:'acceptance',
     roles:['drafter'],actions:['aI0sWVQt'],cases:[],needed:[],gaps:[],targets:[],writes:['submit:submitNew']},
-    status:'RUNNING',events:[],caseIndex:0,stepIndex:0,vars:{batch:'OFF',a4SourceDetailId:'detail',loginAccount:'yuan'},
-    sessions:{drafter:{identity:'yuan',orgName:'测试机构'}},tasks:{},results:[],createdAt:at,updatedAt:at,publication:[]};
+    status:'RUNNING',events:[],caseIndex:0,stepIndex:0,vars:{batch:'OFF',a4SourceDetailId:'detail',loginAccount:'qaPilot'},
+    sessions:{drafter:{identity:'qaPilot',orgName:'测试机构'}},tasks:{},results:[],createdAt:at,updatedAt:at,publication:[]};
 }
 
 it.each(['断联','误发','错行','重名'] as const)('A4 %s：停在第一次点击，待核写入不可重放',async(mode)=>{
@@ -410,7 +410,7 @@ it.each(['断联','误发','错行','重名'] as const)('A4 %s：停在第一次
     let clicks=0;
     const driver:Driver={session:async()=>b.sessions.drafter,readTasks:async()=>[],screenshot:async()=>undefined,
       executeBatch:async()=>{throw Error('unexpected')},execute:async(_role,step)=>{
-        if(step.component==='receiver')return 'yuan';
+        if(step.component==='receiver')return 'qaPilot';
         clicks++;
         if (mode==='误发') db.exec("INSERT INTO act_hi_procinst VALUES('draft')");
         if (mode==='重名') return '文件重名';
@@ -440,8 +440,8 @@ it('临时 Chrome 通过实际两轮点击与 SQLite 记录核对，拒收旧提
   const tmp=mkdtempSync(join(tmpdir(),'cpm-a4-'));
   const saves:string[]=[],submits:string[]=[];
   const page=[
-    '<meta charset="utf-8"><span id="user">yuan</span><span id="org">测试机构</span>',
-    '<input id="receiver" value="yuan"><input id="recordId" value="draft"><input id="fileCode" value="UAT-OFF-M">',
+    '<meta charset="utf-8"><span id="user">qaPilot</span><span id="org">测试机构</span>',
+    '<input id="receiver" value="qaPilot"><input id="recordId" value="draft"><input id="fileCode" value="UAT-OFF-M">',
     '<select id="DocChangeDetailId"><option>UAT-OFF-M</option></select><input id="IsForm" value="1">',
     '<select id="FormType"><option>documentRecord</option></select><input id="RiskLevel" value="B">',
     '<select id="allow_extend_edit"><option></option><option>N</option></select>',
@@ -532,7 +532,7 @@ it('B1.1 读取完整选项并取消；错码、错名或额外尾项失败，�
   const noCode=correct.replace(' value="templateRecord"','');
   const server=createServer((_req,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8');res.end([
-      '<span id=user>yuan</span><span id=org>测试机构</span>',
+      '<span id=user>qaPilot</span><span id=org>测试机构</span>',
       '<button id=recordInfoAdd onclick="formPanel.hidden=false">新增</button><div id=formPanel hidden>',
       '<select id=recordApplicationType>'+correct+'</select>',
       '<button id=recordInfoCancel onclick="formPanel.hidden=true">取消</button></div>',

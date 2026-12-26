@@ -1,4 +1,4 @@
-// Check the shipped stdio contract using only disposable stores. No real browser or Look connection.
+// Disposable stores only. Planning can warm the headless process, never a site or login.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -61,6 +61,8 @@ async function checkChecklist(host,call){
   assert.match(plan.progressUrl,/^http:\/\/127\.0\.0\.1:\d+\/progress\//);
   const progress=await call('get_test_progress',{taskId});
   const report=await call('get_test_report',{taskId});
+  assert.deepEqual((await call('get_test_failures',{taskId})).failures,[]);
+  assert.deepEqual(await call('list_test_issues',{taskId}),[]);
   assert(report.json.startsWith(join(temp,'reports')+sep));
   assert.equal(report.html,join(dirname(report.json),'index.html'));
   const saved=JSON.parse(readFileSync(report.json,'utf8'));
@@ -105,6 +107,14 @@ async function check(host,legacy,entry){
       assert.equal(login.additionalProperties,false);
       assert(names.includes('get_test_failures'));
       const commands=tools.find(t=>t.name==='test_task').inputSchema.properties.command.anyOf;
+      const handoff=commands.find(c=>c.properties.action.const==='handoff');
+      assert.deepEqual(handoff.required.slice().sort(),['action','role','runId','taskId'],host+':operator handoff');
+      const retry=commands.find(c=>c.properties.action.const==='retry');
+      assert.equal(retry.properties.actionCodes.type,'array',host+':incremental retry');
+      for(const name of ['list_test_issues','get_test_failures']){
+        const {properties}=tools.find(t=>t.name===name).inputSchema;
+        assert(properties.taskId&&properties.runId,host+':'+name);
+      }
       const batch=commands.find(c=>c.properties.action.const==='batch');
       assert(batch,host+':batch');
       assert(commands.some(c=>c.properties.action.const==='fallback'),host+':fallback');
@@ -137,6 +147,14 @@ async function check(host,legacy,entry){
     const smoke=await call('build_test_plan',{suite:'smoke',action:'UnhVyDLx'});
     assert.equal(smoke.smoke.page,'newdocument');
     assert.equal(smoke.smoke.nodeId,'dms.doc_new');
+    assert.equal(smoke.smoke.seedPlan.autoSeed,false);
+    assert.deepEqual(smoke.writes,[]);
+    const seeded=await call('build_test_plan',{suite:'smoke',page:'newdocument',executionMode:'dedicated',autoSeed:true});
+    assert(seeded.smoke.seedPlan.upstream.some(n=>n.nodeId==='dms.doc_change_new'&&n.cases.includes('T01')));
+    assert(seeded.writes.some(s=>s.includes('T01')));
+    const rms=await call('query_business_map',{module:'rms',page:'recordApply'});
+    assert.equal(rms.target.pageRoute,'dayinshenqing');
+    assert(rms.target.menuPath.length);
     const quick=await call('build_test_plan',{suite:'smoke',page:'newdocument',role:'drafter',executionMode:'assisted'});
     const pending=await call('test_task',{command:{action:'start',planId:quick.planId}});
     assert.equal(pending.status,'NEEDS_BATCH');

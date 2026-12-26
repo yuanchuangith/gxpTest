@@ -1,6 +1,6 @@
 {
   "name": "gxp-test",
-  "version": "0.10.0",
+  "version": "0.12.0",
   "description": "用常驻 Playwright 快测单个 GXP 动作、页面或批量验收清单。用 Look 核库、跟踪进度并回传失败证据，内置浏览器补充视觉排查。",
   "author": {
     "name": "Local developer"

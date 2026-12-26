@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Blocked, key } from '../types.js';
-import { assertAccountAllowed, type Settings } from '../config.js';
+import { accountKey, assertAccountAllowed, type Settings } from '../config.js';
 import type { LookClient } from '../integrations/index.js';
 import { discoverySchema, objectKey } from '../map/learning.js';
 import { isDmsTemplate, verificationSchema } from '../integrations/template-record.js';
@@ -77,7 +77,8 @@ export type BatchStep=z.infer<typeof batchStep>;
 export const nativeCommand=z.discriminatedUnion('action',[
   z.object({action:z.literal('start'),planId:uuid}).strict(),
   z.object(control).strict(),
-  z.object({action:z.literal('retry'),...task,restored:z.array(key).max(250).optional()}).strict(),
+  z.object({action:z.literal('retry'),...task,restored:z.array(key).max(250).optional(),
+    actionCodes:z.array(key).min(1).max(250).optional()}).strict(),
   z.object({action:z.literal('metrics'),...task,segment:key,usage}).strict(),
   z.object({action:z.literal('bind'),...bound}).strict(),
   z.object({action:z.literal('discover'),...bound,page:key,actionCode:key.optional()}).strict(),
@@ -96,24 +97,25 @@ export const nativeCommand=z.discriminatedUnion('action',[
 ]);
 export const taskCommand=z.discriminatedUnion('action',[
   ...nativeCommand.options,
+  z.object({action:z.literal('handoff'),...step,role:key}).strict(),
   z.object({action:z.literal('batch'),...step,role:key,steps:z.array(batchStep).min(1).max(80)}).strict(),
   z.object({action:z.literal('fallback'),...step,reason:note}).strict()
 ]);
 export type Command=z.infer<typeof taskCommand>;
 
-export function sameSession(t:TaskState,c:Context,cfg:Settings) {
+export function sameSession(t:TaskState,c:Context,cfg:Settings,current=t.current) {
   assertAccountAllowed(cfg.automation,c.identity,'当前测试');
   const role=cfg.browser.roles[c.role];
-  const pin=t.identities[c.role];
-  const pending=t.current?.pending;
-  const first=Object.values(t.identities)[0];
+  const pin=current?.lane?current.identities?.[c.role]:t.identities[c.role];
+  const pending=current?.pending;
+  const first=t.scope??Object.values(t.identities)[0];
   if(!Object.hasOwn(cfg.browser.roles,c.role)||!role||c.identity.startsWith('@')||c.orgId.startsWith('@')||c.orgName.startsWith('@')||
     c.origin!==new URL(cfg.browser.baseUrl).origin || !cfg.browser.allowedOrigins.includes(c.origin)||
     (cfg.browser.orgName!=='@login'&&cfg.browser.orgName!==c.orgName)||
     (cfg.look.orgId!=='@login'&&cfg.look.orgId!==c.orgId)||
-    (role.identity!=='@login'&&role.identity!==c.identity)||
+    (accountKey(role.identity)!=='@login'&&accountKey(role.identity)!==accountKey(c.identity))||
     (pending&&(pending.role!==c.role||pending.identity!==c.identity))||
-    (first&&(first.orgId!==c.orgId||first.orgName!==c.orgName))||(pin&&!isDeepStrictEqual(c,pin)))
+    (first&&(first.orgId!==c.orgId||first.orgName!==c.orgName||first.origin!==c.origin))||(pin&&!isDeepStrictEqual(c,pin)))
     throw new Blocked('测试站点、机构或专用账号与本任务不一致');
 }
 

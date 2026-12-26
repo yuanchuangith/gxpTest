@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "module": "dms", "route": "yishengxiaowenjian", "title": "已生效文件",
+      "path": ["文件","已生效文件"], "container": "pageContainer_yishengxiaowenjian",
+      "open": "menu", "buttons": ["变更","新增","修订","分发信息调整"]
+    },
+    {
+      "module": "dms", "route": "wenjianbiangengliucheng", "title": "文件变更申请流程",
+      "path": ["文件","已生效文件","变更"], "container": "pageContainer_wenjianbiangengliucheng",
+      "open": "menu", "buttons": ["新增","保存","发起"]
+    },
+    {
+      "module": "dms", "route": "xinzengwenjianbiangeng", "title": "文件变更明细",
+      "path": ["文件","已生效文件","变更","新增"], "container": "pageContainer_xinzengwenjianbiangeng",
+      "open": "route", "buttons": ["保存"]
+    },
+    {
+      "module": "dms", "route": "newdocument", "title": "文件新增流程",
+      "path": ["文件","已生效文件","新增"], "container": "pageContainer_newdocument",
+      "open": "menu", "buttons": ["保存","发起"]
+    },
+    {
+      "module": "dms", "route": "documentreversion", "title": "文件修订流程",
+      "path": ["文件","已生效文件","修订"], "container": "pageContainer_documentreversion",
+      "open": "menu", "buttons": ["保存","发起"]
+    },
+    {
+      "module": "dms", "route": "wenjianbufaliucheng", "title": "文件补发信息调整申请流程",
+      "path": ["文件","已生效文件","分发信息调整"], "container": "pageContainer_wenjianbufaliucheng",
+      "open": "menu", "buttons": ["新增","发起"], "aliases": ["fileReissue"]
+    },
+    {
+      "module": "dms", "route": "wailaiwenjian", "title": "外来文件",
+      "path": ["外来文件管理","外来文件"], "container": "pageContainer_wailaiwenjian",
+      "open": "menu", "buttons": ["新增","分发信息调整"]
+    },
+    {
+      "module": "dms", "route": "recordshengxiaojiluqingdan", "title": "生效记录清单",
+      "path": ["文件","生效记录清单"], "container": "pageContainer_recordshengxiaojiluqingdan",
+      "open": "menu", "buttons": ["申请","变更"]
+    },
+    {
+      "module": "dms", "route": "mobanwenjianshenqingliucheng", "title": "模板记录申请流程",
+      "path": ["文件","生效记录清单","申请"], "container": "pageContainer_mobanwenjianshenqingliucheng",
+      "open": "menu", "buttons": ["发起"]
+    },
+    {
+      "module": "dms", "route": "mobanjilubiangengliucheng", "title": "模板记录变更流程",
+      "path": ["文件","生效记录清单","变更"], "container": "pageContainer_mobanjilubiangengliucheng",
+      "open": "route", "buttons": ["发起"]
+    },
+    {
+      "module": "dms", "route": "wenjiandayin", "title": "文件打印",
+      "path": ["文件","文件打印"], "container": "pageContainer_wenjiandayin",
+      "open": "route", "buttons": ["打印","补打"]
+    },
+    {
+      "module": "dms", "route": "yidayintiaoma", "title": "已打印条码",
+      "path": ["文件","文件打印","已打印条码"], "container": "pageContainer_yidayintiaoma",
+      "open": "route", "buttons": []
+    },
+    {
+      "module": "dms", "route": "wenjianfafang", "title": "文件发放",
+      "path": ["文件","文件发放"], "container": "pageContainer_wenjianfafang",
+      "open": "route", "buttons": ["发放","签收"]
+    },
+    {
+      "module": "dms", "route": "wenjianhuishou", "title": "文件回收",
+      "path": ["文件","文件回收"], "container": "pageContainer_wenjianhuishou",
+      "open": "route", "buttons": ["回收","归档","销毁"]
+    },
+    {
+      "module": "dms", "route": "shoufapingheng", "title": "收发平衡",
+      "path": ["文件","收发平衡"], "container": "pageContainer_shoufapingheng",
+      "open": "route", "buttons": ["不平衡登记"]
+    },
+    {
+      "module": "dms", "route": "wendang-wodedaiban", "title": "文件-我的待办",
+      "path": ["文件","我的待办"], "container": "pageContainer_wendang-wodedaiban",
+      "open": "menu", "buttons": [], "aliases": ["todo"]
+    },
+    {
+      "module": "rms", "route": "jilushenqingxinxi", "title": "记录申请信息",
+      "path": ["记录","记录配置","记录申请信息"], "container": "pageContainer_jilushenqingxinxi",
+      "open": "menu", "buttons": ["新增"], "aliases": ["recordApplicationInfo"]
+    },
+    {
+      "module": "rms", "route": "jilushenqingxinxixinzeng", "title": "记录申请信息新增",
+      "path": ["记录","记录配置","记录申请信息","新增"], "container": "pageContainer_jilushenqingxinxixinzeng",
+      "open": "route", "buttons": ["取消"]
+    },
+    {
+      "module": "rms", "route": "zuhejilupeizhiweihu", "title": "组合记录配置维护",
+      "path": ["记录","记录配置","组合记录配置维护"], "container": "pageContainer_zuhejilupeizhiweihu",
+      "open": "menu", "buttons": ["新增","保存"]
+    },
+    {
+      "module": "rms", "route": "mobanjilu", "title": "模板记录",
+      "path": ["记录","模板记录"], "container": "pageContainer_mobanjilu",
+      "open": "route", "buttons": []
+    },
+    {
+      "module": "rms", "route": "dayinshenqing", "title": "记录使用申请",
+      "path": ["记录","记录使用申请","新增"], "container": "pageContainer_dayinshenqing",
+      "open": "menu", "buttons": ["新增","编辑","发起"], "aliases": ["recordApply"]
+    },
+    {
+      "module": "rms", "route": "dayinshenqing_jiluwenjian", "title": "记录文件编辑",
+      "path": ["记录","记录使用申请","编辑"], "container": "pageContainer_dayinshenqing_jiluwenjian",
+      "open": "route", "buttons": ["保存"]
+    },
+    {
+      "module": "rms", "route": "shenqingjilu", "title": "申请记录",
+      "path": ["记录","记录申请","申请记录"], "container": "pageContainer_shenqingjilu",
+      "open": "menu", "buttons": ["复制"]
+    },
+    {
+      "module": "rms", "route": "jilu-liuchengshenpi", "title": "记录-流程审批",
+      "path": ["记录","流程审批"], "container": "pageContainer_jilu-liuchengshenpi",
+      "open": "route", "buttons": []
+    },
+    {
+      "module": "rms", "route": "wenjian-wodedaiban", "title": "记录-我的待办",
+      "path": ["记录","我的待办"], "container": "pageContainer_wenjian-wodedaiban",
+      "open": "menu", "buttons": [], "aliases": ["todo"]
+    },
+    {
+      "module": "rms", "route": "jiludayin", "title": "记录打印",
+      "path": ["记录","记录台账","记录打印"], "container": "pageContainer_jiludayin",
+      "open": "menu", "buttons": ["打印"]
+    },
+    {
+      "module": "rms", "route": "jilufafang", "title": "记录发放",
+      "path": ["记录","记录发放"], "container": "pageContainer_jilufafang",
+      "open": "route", "buttons": ["发放","签收"]
+    },
+    {
+      "module": "rms", "route": "jilulingyong", "title": "记录领用",
+      "path": ["记录","记录领用"], "container": "pageContainer_jilulingyong",
+      "open": "route", "buttons": []
+    },
+    {
+      "module": "rms", "route": "jilujiaohui", "title": "记录交回",
+      "path": ["记录","记录交回"], "container": "pageContainer_jilujiaohui",
+      "open": "route", "buttons": []
+    },
+    {
+      "module": "rms", "route": "jilushoufapingheng", "title": "记录收发平衡",
+      "path": ["记录","记录收发平衡"], "container": "pageContainer_jilushoufapingheng",
+      "open": "route", "buttons": ["不平衡登记"]
+    }
+  ]
+}

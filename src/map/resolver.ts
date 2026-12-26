@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Blocked } from '../types.js';
 import { root } from '../config.js';
 import type { Store } from '../storage/index.js';
+import { menuEntry } from './menu.js';
 import {
   businessMapSchema,
   type BusinessMap,
@@ -10,6 +11,8 @@ import {
   type DynamicCase,
   type PageMeta
 } from './schema.js';
+
+export type SeedCase=Omit<DynamicCase,'steps'>&{steps:BusinessNode['autoSeed']['steps']};
 
 export interface PrerequisiteCheckResult {
   nodeId: string;
@@ -19,15 +22,16 @@ export interface PrerequisiteCheckResult {
   exportedVars: Record<string, string>;
   reason: string;
   blockerHint?: string;
-  seederCase?: DynamicCase;
+  seederCase?: SeedCase;
 }
 
 export interface PrerequisitePlan {
   targetNodeId: string;
   ready: boolean;
+  seed?:{reused:string[];planned:string[];created:string[];auditCount:number;timings:{probeMs:number;seedMs:number;verifyMs:number}};
   reusedVars: Record<string, string>;
   checks: PrerequisiteCheckResult[];
-  seedCases: DynamicCase[];
+  seedCases: SeedCase[];
   blockers: Array<{ nodeId: string; name: string; hint: string }>;
   businessPath: Array<{ nodeId: string; name: string; pageRoute?: string; menuPath: string[]; actions: string[] }>;
 }
@@ -43,6 +47,16 @@ export interface MapLookProvider {
   }>;
 }
 
+function indexMenus(map:BusinessMap){
+  for(const node of Object.values(map.nodes)){
+    const entry=node.pageRoute&&menuEntry(node.pageRoute,map.module);
+    if(entry)node.menuPath=entry.path;
+    for(const dependency of node.requires)if(!Object.hasOwn(map.nodes,dependency.nodeId))
+      throw new Blocked('业务地图缺失上游节点：'+dependency.nodeId);
+  }
+  return map;
+}
+
 export function loadCuratedMaps(): Record<string, BusinessMap> {
   const dir = path.join(root, 'modules');
   const maps: Record<string, BusinessMap> = {};
@@ -52,7 +66,7 @@ export function loadCuratedMaps(): Record<string, BusinessMap> {
     const file = path.join(dir, entry.name, 'business-map.json');
     if (!existsSync(file)) continue;
     const parsed = businessMapSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
-    maps[parsed.module] = parsed;
+    maps[parsed.module] = indexMenus(parsed);
   }
   return maps;
 }
@@ -61,10 +75,19 @@ function mergeMaps(base: BusinessMap | undefined, incoming: Partial<BusinessMap>
   const pages: Record<string, PageMeta> = { ...(base?.pages ?? {}) };
   for (const [route, meta] of Object.entries(incoming.pages ?? {})) {
     const prev = pages[route];
+    const components={...prev?.components};
+    for(const [key,value] of Object.entries(meta.components)){
+      const prior=components[key];
+      components[key]={...prior,...value,label:value.label&&value.label!==value.key?value.label:prior?.label||value.key,
+        type:value.type!=='unknown'?value.type:prior?.type??'unknown',
+        options:value.options??prior?.options,selector:prior?.selector??value.selector,
+        events:value.events.length?value.events:prior?.events??[]};
+    }
     pages[route] = {
       ...prev,
       ...meta,
-      components: { ...(prev?.components ?? {}), ...(meta.components ?? {}) },
+      title:prev?.title||menuEntry(route,incoming.module)?.title||meta.title,
+      components,
       actions: meta.actions?.length ? meta.actions : (prev?.actions ?? []),
       menuPath: meta.menuPath?.length ? meta.menuPath : (prev?.menuPath ?? []),
       source: prev ? 'merged' : meta.source,
@@ -88,25 +111,35 @@ function mergeMaps(base: BusinessMap | undefined, incoming: Partial<BusinessMap>
 
 export class BusinessMapEngine {
   private curated: Record<string, BusinessMap>;
+  private readonly loaded=new Map<string,BusinessMap>();
 
   constructor(private readonly store: Store) {
     this.curated = loadCuratedMaps();
   }
 
   getMap(module = 'dms'): BusinessMap {
+    const hit=this.loaded.get(module);
+    if(hit)return hit;
     const cached = this.store.find<BusinessMap>('bmap', module);
     const curated = this.curated[module];
-    if (cached && curated) return mergeMaps(curated, cached);
-    if (cached) return businessMapSchema.parse(cached);
-    if (curated) return curated;
-    return businessMapSchema.parse({
-      version: 2,
-      module,
-      name: module.toUpperCase(),
-      description: '动态发现的 GXP 业务地图',
-      pages: {},
-      nodes: {}
-    });
+    if(!cached&&curated)return curated;
+    // Older caches contain a complete, possibly obsolete copy of the curated
+    // graph. Never let it replace current dependencies, menus or seed recipes.
+    const overlay=businessMapSchema.parse(cached??{module,name:module.toUpperCase()});
+    for(const [route,page] of Object.entries(overlay.pages)){
+      if(page.source==='curated'&&curated)delete overlay.pages[route];
+      else if(curated?.pages[route]){
+        page.menuPath=[];
+        delete page.smoke;
+      }
+    }
+    for(const [id,node] of Object.entries(overlay.nodes)){
+      if(curated?.nodes[id])delete overlay.nodes[id];
+      else node.autoSeed={supported:false,adminRequired:node.autoSeed.adminRequired,steps:[]};
+    }
+    const merged=indexMenus(mergeMaps(curated,overlay));
+    this.loaded.set(module,merged);
+    return merged;
   }
 
   listModules(): string[] {
@@ -115,9 +148,10 @@ export class BusinessMapEngine {
   }
 
   saveMap(map: BusinessMap): BusinessMap {
-    const parsed = businessMapSchema.parse({ ...map, updatedAt: new Date().toISOString() });
+    const parsed = indexMenus(businessMapSchema.parse({ ...map, updatedAt: new Date().toISOString() }));
     this.store.put('bmap', parsed.module, parsed);
-    return parsed;
+    this.loaded.delete(parsed.module);
+    return this.getMap(parsed.module);
   }
 
   /**
@@ -135,7 +169,7 @@ export class BusinessMapEngine {
     const module = options.module ?? 'dms';
     let current = this.getMap(module);
     const warnings: string[] = [];
-    const routes = new Set<string>(options.routes ?? []);
+    const routes = new Set((options.routes??[]).map(route=>menuEntry(route,module)?.route??route));
 
     if (!routes.size) {
       for (const node of Object.values(current.nodes)) {
@@ -150,6 +184,7 @@ export class BusinessMapEngine {
     for (const route of routes) {
       try {
         const meta = await look.discoverPageMetadata(route);
+        if(meta.route!==route)throw new Blocked('Look 返回了另一条页面路由');
         discoveredPages[route] = meta;
         discoveredRoutes.push(route);
       } catch (err) {
@@ -220,10 +255,15 @@ export class BusinessMapEngine {
 
     if (options.targetNodeId) {
       target = map.nodes[options.targetNodeId];
-    } else if (options.actionCode) {
-      target = nodes.find(n => n.actions.includes(options.actionCode!));
-    } else if (options.pageRoute) {
-      target = nodes.find(n => n.pageRoute === options.pageRoute);
+    } else if (options.actionCode||options.pageRoute) {
+      const route=options.pageRoute&&(menuEntry(options.pageRoute,module)?.route??options.pageRoute);
+      const matches=nodes.filter(n=>(!route||n.pageRoute===route)&&
+        (!options.actionCode||n.actions.includes(options.actionCode)));
+      target=matches.length===1?matches[0]:matches.find(n=>n.pageRoute&&map.pages[n.pageRoute]?.smoke?.nodeId===n.id);
+      if(!target&&matches.length>1)throw new Blocked('业务入口不唯一，请指定 targetNodeId：'+matches.map(m=>m.id).join('、'));
+      if(!target&&route&&map.pages[route]&&!options.actionCode){
+        return {module,menu:menuEntry(route,module),pageMetadata:map.pages[route]};
+      }
     }
 
     if (!target) {
@@ -257,6 +297,7 @@ export class BusinessMapEngine {
         name: target.name,
         description: target.description,
         pageRoute: target.pageRoute,
+        menu:target.pageRoute?menuEntry(target.pageRoute,module):undefined,
         menuPath: target.menuPath,
         actions: target.actions,
         tables: target.tables,
@@ -269,6 +310,7 @@ export class BusinessMapEngine {
         description: n.description,
         role: n.role,
         pageRoute: n.pageRoute,
+        menu:n.pageRoute?menuEntry(n.pageRoute,module):undefined,
         menuPath: n.menuPath,
         actions: n.actions,
         tables: n.tables,
@@ -296,8 +338,16 @@ export class BusinessMapEngine {
       targetNodeId: string;
       vars?: Record<string, string>;
       forceCreateNodes?: string[];
+      /** Only the execution engine can supply a previously verified receipt. */
+      pinnedIds?: Record<string,string>;
+      onProbe?:(nodeId:string)=>void;
+      /** Share only the task's read-only prerequisite probes. Post-write
+       * verification always goes directly to Look with the new primary key. */
+      probe?:(nodeId:string,check:NonNullable<BusinessNode['dataCheck']>,vars:Record<string,string>)=>
+        ReturnType<MapLookProvider['probeDataCheck']>;
     }
   ): Promise<PrerequisitePlan> {
+    const started=Date.now();
     const module = options.module ?? 'dms';
     const map = this.getMap(module);
     const target = map.nodes[options.targetNodeId];
@@ -314,38 +364,76 @@ export class BusinessMapEngine {
     const checksById = new Map<string, PrerequisiteCheckResult>();
     const blockers: Array<{ nodeId: string; name: string; hint: string }> = [];
 
-    // First pass: check required nodes from downstream toward upstream so if a near-upstream
-    // entity ALREADY exists (e.g., an effective template record already exists!), we skip
-    // unnecessary deeper upstream creation (like creating a brand new external doc + doc change)!
+    // Probe the nearest required entities first. A successful probe prunes
+    // its whole ancestry. A diamond's shared parent is read only once.
+    const pending=new Set<string>(),visited=new Set<string>(),missing=new Set<string>();
+    const parents=(n:BusinessNode)=>n.requires.filter(d=>!d.optional).map(d=>d.nodeId);
+    const requireParents=(n:BusinessNode)=>{
+      for(const id of parents(n))if(!visited.has(id))pending.add(id);
+    };
+    const ancestors=new Map<string,Set<string>>();
+    for(const n of upstream){
+      const deps=new Set<string>();
+      for(const id of parents(n)){
+        deps.add(id);
+        for(const dep of ancestors.get(id)??[])deps.add(dep);
+      }
+      ancestors.set(n.id,deps);
+    }
+    requireParents(target);
+    while(pending.size){
+      const layer=upstream.filter(n=>pending.has(n.id));
+      const wave=layer.filter(n=>{
+        const deps=ancestors.get(n.id)!;
+        const check=n.dataCheck;
+        const inputs=[check?.sql,...check?.filters?.map(f=>f.value)??[]]
+          .flatMap(v=>typeof v==='string'?[...v.matchAll(/\{\{([\w.:-]+)\}\}/g)].map(m=>m[1]):[]);
+        return !layer.some(other=>other!==n&&(deps.has(other.id)||
+          inputs.some(input=>!Object.hasOwn(vars,input)&&Object.hasOwn(other.dataCheck?.exportMap??{},input))));
+      });
+      if(!wave.length)throw new Blocked('前置查询的变量存在循环依赖');
+      // All reads in a wave see the same input. Drain the wave and merge in
+      // map order, never in the order in which the RPCs happen to complete.
+      const results=await Promise.all(wave.map(async node=>{
+        const check=node.dataCheck;
+        if(!check||forceSet.has(node.id))return {node};
+        options.onProbe?.(node.id);
+        const id=options.pinnedIds?.[node.id];
+        try{
+          const scoped=id?{...check,filters:[...check.filters??[],{field:'id',operator:'eq' as const,value:id}]}:check;
+          const probe=options.probe?await options.probe(node.id,scoped,{...vars}):await look.probeDataCheck(scoped,{...vars});
+          if(id&&(!probe.found||probe.rowCount!==1))throw new Blocked('原造数回执不再匹配：'+node.id);
+          return {node,probe};
+        }catch(error){return {node,error}}
+      }));
+      for(const result of results){
+        const {node}=result;
+        if('error' in result){
+          options.onProbe?.(node.id);
+          throw result.error;
+        }
+        pending.delete(node.id);
+        visited.add(node.id);
+        const probe=result.probe;
+        if(!probe?.found){
+          missing.add(node.id);
+          requireParents(node);
+          continue;
+        }
+        Object.assign(vars,probe.exported);
+        checksById.set(node.id,{
+          nodeId:node.id,name:node.name,status:'REUSED',matchedRows:probe.rowCount,
+          exportedVars:probe.exported,
+          reason:`数据库已存在可用数据（命中 ${probe.rowCount} 条），直接复用，跳过前置造数`
+        });
+      }
+    }
+
+    // Prepare writes only after probes complete, in topological order.
     const needed = new Set<string>();
-    const visit = async (node: BusinessNode, requiredByTarget: boolean) => {
-      if (checksById.has(node.id)) return;
+    for(const node of upstream){
+      if(!missing.has(node.id))continue;
       const forceCreate = forceSet.has(node.id);
-
-      if (!forceCreate && node.dataCheck) {
-        const probe = await look.probeDataCheck(node.dataCheck, vars);
-        if (probe.found) {
-          Object.assign(vars, probe.exported);
-          checksById.set(node.id, {
-            nodeId: node.id,
-            name: node.name,
-            status: 'REUSED',
-            matchedRows: probe.rowCount,
-            exportedVars: probe.exported,
-            reason: `数据库已存在可用数据（命中 ${probe.rowCount} 条），直接复用，跳过前置造数`
-          });
-          return;
-        }
-      }
-
-      // Data missing or forceCreate: must check this node's own upstream requirements first
-      for (const req of node.requires) {
-        const parent = map.nodes[req.nodeId];
-        if (parent && !req.optional) {
-          await visit(parent, true);
-        }
-      }
-
       if (node.autoSeed.adminRequired) {
         const hint = node.autoSeed.blockerHint || `缺少管理员基础配置：${node.name}`;
         blockers.push({ nodeId: node.id, name: node.name, hint });
@@ -358,12 +446,12 @@ export class BusinessMapEngine {
           reason: '数据库无可用数据，且该节点需要管理员配置（无法由测试账号自动创建）',
           blockerHint: hint
         });
-        return;
+        continue;
       }
 
       if (node.autoSeed.supported && node.autoSeed.steps.length > 0) {
         needed.add(node.id);
-        const seederCase: DynamicCase = {
+        const seederCase: SeedCase = {
           id: `SEED_${node.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
           title: `[自动造数] ${node.name}`,
           role: node.role,
@@ -395,36 +483,26 @@ export class BusinessMapEngine {
             : '数据库无可用数据，已按业务地图自动编排前置业务造数流程',
           seederCase
         });
-        return;
+        continue;
       }
 
-      if (requiredByTarget) {
-        const hint =
-          node.autoSeed.blockerHint ||
-          `缺少前置数据「${node.name}」（页面 ${node.pageRoute ?? '未知'}），请补充该节点的 autoSeed 步骤或由 AI 按业务地图生成造数用例`;
-        checksById.set(node.id, {
-          nodeId: node.id,
-          name: node.name,
-          status: 'MANUAL_NEEDED',
-          matchedRows: 0,
-          exportedVars: {},
-          reason: '数据库无可用数据，且业务地图尚未录制该节点的自动造数步骤',
-          blockerHint: hint
-        });
-      }
-    };
-
-    // Start from target's direct requirements
-    for (const req of target.requires) {
-      const parent = map.nodes[req.nodeId];
-      if (parent && !req.optional) {
-        await visit(parent, true);
-      }
+      const hint =
+        node.autoSeed.blockerHint ||
+        `缺少前置数据「${node.name}」（页面 ${node.pageRoute ?? '未知'}），请准备已核实的测试样本`;
+      checksById.set(node.id, {
+        nodeId: node.id,
+        name: node.name,
+        status: 'MANUAL_NEEDED',
+        matchedRows: 0,
+        exportedVars: {},
+        reason: '数据库无可用数据，且业务地图尚未录制该节点的自动造数步骤',
+        blockerHint: hint
+      });
     }
 
     // Order checks and seedCases in topological order (root → target)
     const checks: PrerequisiteCheckResult[] = [];
-    const seedCases: DynamicCase[] = [];
+    const seedCases: SeedCase[] = [];
     for (const node of upstream) {
       const check = checksById.get(node.id);
       if (!check) continue;
@@ -434,6 +512,9 @@ export class BusinessMapEngine {
 
     return {
       targetNodeId: target.id,
+      seed:{reused:checks.filter(c=>c.status==='REUSED').map(c=>c.nodeId),
+        planned:checks.filter(c=>c.status==='AUTO_SEED').map(c=>c.nodeId),created:[],auditCount:0,
+        timings:{probeMs:Date.now()-started,seedMs:0,verifyMs:0}},
       ready: blockers.length === 0 && !checks.some(c => c.status === 'MANUAL_NEEDED'),
       reusedVars: vars,
       checks,

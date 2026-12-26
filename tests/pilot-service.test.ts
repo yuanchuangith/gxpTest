@@ -27,9 +27,9 @@ it.each(pilots)('$host 临时服务：计划落盘、只登记不运行、重启
       const login=vi.spyOn(service.driver,'openTestBrowser').mockResolvedValue({
         role:'drafter',loggedIn:true,readyForLogin:true,reused:false,autoLoginAttempted:true,background:false,headless:false
       });
-      const session=vi.spyOn(service.driver,'session').mockResolvedValue({identity:'yuan',orgId:'O',orgName:'测试机构'});
+      const session=vi.spyOn(service.driver,'session').mockResolvedValue({identity:'qaPilot',orgId:'O',orgName:'测试机构'});
       vi.spyOn(service.driver,'assertClean').mockResolvedValue(undefined);
-      const look={setOrgId:vi.fn(),verifyScope:vi.fn(),
+      const look={fork(){return {...this}},setOrgId:vi.fn(),verifyScope:vi.fn(),
         verifyPublication:vi.fn().mockResolvedValue([{code:data.rows[0].action,designId:'v2',evidence:'published_expected'}])};
       vi.spyOn(service as any,'getLook').mockResolvedValue(look);
       const input={host,suite:p.scenario.replace('.','-'),parameters:p,importId:data.id};
@@ -61,12 +61,14 @@ it.each(pilots)('$host 临时服务：计划落盘、只登记不运行、重启
       const scoped=service.driver.forTask(cfg.browser.components,new Map());
       vi.spyOn(scoped,'session').mockResolvedValue({identity:'another',orgId:'O',orgName:'测试机构'});
       const touch=vi.spyOn(scoped,'execute');
-      const dispatch=vi.spyOn(service.driver,'forTask').mockReturnValue(scoped);
+      const lane=service.driver.forLane(cfg);
+      vi.spyOn(service.driver,'forLane').mockReturnValue(lane);
+      const dispatch=vi.spyOn(lane,'forTask').mockReturnValue(scoped);
       const start={host,op:'task',command:{action:'start',planId:fresh.id}};
       await expect(service.handle({...start,host:otherHost})).rejects.toThrow('宿主');
       const running=await service.handle(start) as {runId:string;status:string};
       expect(dispatch.mock.calls[0][1].get('drafter')).toMatchObject({
-        identity:{accountId:'yuan'},value:'1',dualSignAccounts:['yuan1','yuan2']});
+        identity:{accountId:'qaPilot'},value:'1',dualSignAccounts:['yuan1','yuan2']});
       expect(running).toMatchObject({status:'RUNNING'});
       expect(running.runId).not.toBe(b.id);
       expect(await service.handle(start)).toMatchObject({runId:running.runId});

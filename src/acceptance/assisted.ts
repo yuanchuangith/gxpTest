@@ -5,6 +5,8 @@ import path from 'node:path';
 import { Blocked, type UiStep } from '../types.js';
 import { allowsSelfReview, assertAccountAllowed } from '../config.js';
 import { textGroup } from '../adapters/batch.js';
+import { render } from '../engine/model.js';
+import type { ReceiptWatch } from '../browser/receipt.js';
 import { attemptDir } from './results.js';
 import { count,taskPage } from './task-page.js';
 import type { BatchStep, Command } from './native.js';
@@ -30,6 +32,9 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
   const dir=attemptDir(t,c.runId);
   mkdirSync(dir,{recursive:true});
   const read=(components:string[])=>driver.readForm(role,components);
+  // Only ordinary form values may consume verified outputs. Keep object IDs,
+  // approval members, guards, recipients and receipt assertions literal.
+  const fieldValue=(value:string)=>c.seedValues?render(value,c.seedValues):value;
   const observe=(names:string[])=>page.locate(names.map(component=>({action:'capture',component})));
   let members:Awaited<ReturnType<typeof read>>={};
   async function matrix(steps:BatchStep[]){
@@ -49,16 +54,17 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
     if(t.status!=='RUNNING')throw new Blocked('任务已请求暂停或停止');
   };
 
-  async function recover(){
+  async function recover(existing?:ReceiptWatch){
     const pending=c.pending,proof=c.proof;
     if(!pending||!proof||pending.role!==role||pending.identity!==context.identity)
       throw new Blocked('没有可由本角色核对的原写入回执');
+    const watch=existing??await driver.watchReceipt(role);
     const start=Date.now(),deadline=start+config.browser.timeoutMs;
     try{
       do{
-        await driver.session(role);
-        const [value,owner]=await Promise.all([driver.receiptValue(role,proof.component),
-          driver.receiptValue(role,proof.objectComponent)]);
+        await watch.wait(driver.session(role));
+        const [value,owner]=await watch.wait(Promise.all([driver.receiptValue(role,proof.component),
+          driver.receiptValue(role,proof.objectComponent)]));
         if(value&&value!==proof.before&&owner===pending.objectId&&(!proof.expected||value===proof.expected)){
           if(value.length>160)throw new Blocked('回执不是单个业务字段');
           await callbacks.authorize({action:'receipt',...bound,checkpointId:pending.id,
@@ -66,10 +72,13 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
           return {operation:pending.operation,objectId:pending.objectId,receipt:value};
         }
         if(Date.now()>=deadline)break;
-        await delay(Math.min(80,Math.max(1,deadline-Date.now())));
+        await watch.wait(delay(Math.min(80,Math.max(1,deadline-Date.now()))));
       }while(true);
       throw new Blocked('未取得同一单据的新回执，请核对原单，禁止重放');
-    }finally{count(t,'waitMs',Date.now()-start)}
+    }finally{
+      if(!existing)await watch.close();
+      count(t,'waitMs',Date.now()-start);
+    }
   }
 
   async function write(s:Write){
@@ -150,8 +159,11 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
       await callbacks.authorize({action:'beforeWrite',...bound,operation:s.operation,objectId:s.objectId,
         control:s.component,effect:s.effect,flow:s.flow,recipients:s.recipients,taskNumber:s.taskNumber,node:s.node});
     }catch(error){if(!c.pending)delete c.proof;throw error}
-    await driver.execute(role,step,signal);
-    return recover();
+    const watch=await driver.watchReceipt(role,step);
+    try{
+      await driver.execute(role,step,signal,watch);
+      return await recover(watch);
+    }finally{await watch.close()}
   }
 
   async function collect(entries:Extract<BatchStep,{action:'collectOptions'}>['entries']){
@@ -191,7 +203,7 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
       case 'readForm':await observe(step.components);return read(step.components);
       case 'fillBatch':{
         const names=Object.keys(step.values);
-        const fields=names.map((component):UiStep=>({action:'fill',component,value:step.values[component]}));
+        const fields=names.map((component):UiStep=>({action:'fill',component,value:fieldValue(step.values[component])}));
         await page.locate(fields);
         const before=await read(names);
         const changed=fields.filter(f=>before[f.component].value!==f.value);
@@ -205,9 +217,11 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
         return {filled:changed.length,fields:await read(names)};
       }
       case 'selectMember':case 'select':{
-        const {component,value}=step;
+        const {component}=step;
         await page.locate([step]);
-        if(step.action==='select'&&page.components[component]?.kind==='member')
+        const member=step.action==='selectMember'||page.components[component]?.kind==='member';
+        const value=member?step.value:fieldValue(step.value);
+        if(step.action==='select'&&member)
           assertAccountAllowed(config.automation,value,'审批选人');
         const before=step.action==='selectMember'?members[component]:(await read([component]))[component];
         if(step.action==='selectMember'){
@@ -219,7 +233,7 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
           if(before.value!==value)await driver.assertMemberControl(role,component);
         }
         if(before.value===value)return {value,skipped:true};
-        await driver.execute(role,step);
+        await driver.execute(role,{...step,value});
         return (await read([component]))[component];
       }
       case 'readOptions':{
@@ -235,7 +249,7 @@ export function assisted(runtime:Runtime,t:TaskState,c:Current,job:Assignment,ca
         await observe([step.component]);
         const start=Date.now();
         try{await driver.execute(role,{action:step.value===undefined?'assertVisible':'assertValue',
-          component:step.component,value:step.value})}finally{count(t,'waitMs',Date.now()-start)}
+          component:step.component,value:step.value===undefined?undefined:fieldValue(step.value)})}finally{count(t,'waitMs',Date.now()-start)}
         return {ready:true};
       }
       case 'check':return callbacks.authorize({...step,...bound});

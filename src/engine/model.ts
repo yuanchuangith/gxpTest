@@ -1,17 +1,19 @@
 import { Blocked, type TestCase, type UiStep, type FlowStep, type Imported } from '../types.js';
 import type { Settings } from '../config.js';
 import type { BrowserDriver } from '../browser/index.js';
+import type { DiagnosticRef } from '../storage/diagnostics.js';
 import type { LookClient } from '../integrations/index.js';
 import type { Scenario, Host, PlanMode } from '../plans/scenario.js';
 import type { SmokeTarget, SmokeResult } from '../plans/smoke.js';
 import type { Ledger } from '../importer/acceptance.js';
 
-export type Driver=Pick<BrowserDriver,'execute'|'screenshot'|'session'|'readTasks'|'executeBatch'>;
+export type Driver=Pick<BrowserDriver,'execute'|'screenshot'|'session'|'readTasks'|'executeBatch'> &
+  Partial<Pick<BrowserDriver,'diagnosticPage'|'abortLane'|'requestHuman'|'waitForHandback'>>;
 export type Approval={taskId:string;instanceId:string;node:string;returning:boolean};
 export type Look=Pick<LookClient,'verifyPublication'|'check'|'verifyScope'> & Partial<Pick<LookClient,'assertDb'>>;
 export type Verdict='PASSED'|'FAILED'|'BLOCKED'|'UNVERIFIED'|'SKIPPED';
 export type Vars=Record<string,string>;
-export interface CaseResult {id:string;title:string;status:Verdict;step:number;message?:string;screenshot?:string;durationMs:number;issueId?:string}
+export interface CaseResult {id:string;title:string;status:Verdict;step:number;message?:string;screenshot?:string;durationMs:number;issueId?:string;diagnostic?:DiagnosticRef}
 export interface Plan {
  host?:Host;executionMode?:PlanMode;parameters?:Scenario;
  smoke?:SmokeTarget;
@@ -19,6 +21,9 @@ export interface Plan {
  importId?:string;needed:string[];roles:string[];writes:string[];gaps:string[]; targets:unknown[];
 }
 export interface Batch {
+ lane?:string;
+ prefix?:string;
+ diagnostic?:DiagnosticRef;
  smoke?:SmokeResult;
  task?:{id:string;branchId:string};
  switchStates?:Array<{type:string;flag:string;visible:boolean}>;

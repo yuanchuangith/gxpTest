@@ -92,10 +92,31 @@ async function fixture(challenge='',trigger:Trigger='before'){
     // Assert a boolean so that even a regression won't print credentials in the test failure.
     expect(Object.values(credential).some(value=>text.includes(value))).toBe(false);
   }
-  return {driver,events,safe};
+  return {driver,events,safe,opts};
 }
 
 describe('本地凭据自动登录与验证码护栏',()=>{
+  it('宿主默认真正无头；旧 headless:false 配置不主动弹窗，仅显式 false 请求可见启动',async()=>{
+    const {driver,opts}=await fixture();
+    opts.headless=false;
+    const {chromium}=await import('playwright');
+    const launch=vi.spyOn(chromium,'launch');
+    const visible=vi.spyOn(chromium,'launchPersistentContext');
+    try{
+      const signed=await driver.openTestBrowser('drafter');
+      expect(signed).toMatchObject({headless:true,background:true,readyForLogin:false,loggedIn:true});
+      const options=launch.mock.calls[0][0];
+      expect(options?.headless).toBe(true);
+      expect(options?.args).not.toContain('--start-minimized');
+      expect(visible).not.toHaveBeenCalled();
+      await driver.close();
+      // Test the explicit visible request at the launch boundary, without popping up a desktop window.
+      visible.mockRejectedValueOnce(new Error('foreground requested'));
+      await expect(driver.openTestBrowser('drafter',{headless:false,autoLogin:false})).rejects.toThrow('foreground requested');
+      expect(visible.mock.calls[0][1]?.headless).toBe(false);
+    }finally{visible.mockRestore();launch.mockRestore()}
+  },30000);
+
   it('本地凭据只使用一次，已登录窗口复用且结果不含凭据',async()=>{
     const {driver,events,safe}=await fixture();
     const signed=await driver.login('drafter');
@@ -120,12 +141,15 @@ describe('本地凭据自动登录与验证码护栏',()=>{
     ['图形验证码','<input placeholder="请输入验证码">'],
     ['短信验证','<input name="smsCode">'],
     ['OTP','<input autocomplete="one-time-code">'],
+    ['模态 OTP','<div class="ant-modal"><input autocomplete="one-time-code"></div>'],
     ['子页 MFA','<iframe srcdoc="<p>MFA</p>"></iframe>']
   ])('%s：不填账号密码，也不点击登录',async(_label,markup)=>{
     const {driver,events,safe}=await fixture(markup);
     const result=await driver.login('drafter');
     safe(result);
     expect(result).toMatchObject({loggedIn:false,autoLoginAttempted:false,captchaRequired:true});
+    expect(result.message).toContain('headless:false');
+    expect(driver.ready('drafter').open).toBe(false);
     expect(events).toEqual([]);
   },30000);
 
@@ -137,6 +161,8 @@ describe('本地凭据自动登录与验证码护栏',()=>{
     const result=await driver.login('drafter');
     safe(result);
     expect(result).toMatchObject({loggedIn:false,autoLoginAttempted:true,captchaRequired:true});
+    expect(result.message).toContain('headless:false');
+    expect(driver.ready('drafter').open).toBe(false);
     expect(events).toEqual(expected);
   },30000);
 });

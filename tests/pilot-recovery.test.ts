@@ -12,16 +12,16 @@ async function fixture(){
   const steps=plan.cases[0].steps;
   const b:Batch={id:'offline',plan,config,batch:'offline',createdAt:at,updatedAt:at,status:'RUNNING',
     caseIndex:0,stepIndex:0,results:[],events:[],vars:{batch:'offline',sourceId:'S'},tasks:{},publication:[],
-    sessions:{drafter:{identity:'yuan',orgName:'测试机构',orgId:'O'}}};
+    sessions:{drafter:{identity:'qaPilot',orgName:'测试机构',orgId:'O'}}};
   const executed:UiStep[]=[];
   const driver:Driver={session:async()=>b.sessions.drafter,
     async execute(_role,s){
       executed.push(s);
-      if(s.component==='receiver')return 'yuan';
+      if(s.component==='receiver')return 'qaPilot';
       if(s.component==='processStatus')return '运行中';
       if(s.action==='preview')throw new Blocked('预览被拦截');
     },
-    readTasks:async()=>[{id:'QA2',node:'QA',assignee:'yuan'}],
+    readTasks:async()=>[{id:'QA2',node:'QA',assignee:'qaPilot'}],
     executeBatch:vi.fn(),screenshot:vi.fn()};
   const look:Look={check:vi.fn(),verifyScope:vi.fn(),verifyPublication:vi.fn().mockResolvedValue([]),
     assertDb:vi.fn().mockRejectedValue(new Blocked('回执连接中断'))};
@@ -59,7 +59,7 @@ it('多人同节点任务不可代选第一条',async()=>{
   const {b,driver,run,steps,executed}=await fixture();
   b.stepIndex=steps.findIndex(s=>s.action==='workflow');b.vars.applyInstance='300';
   b.events.push({at:b.createdAt,caseId:'RMS-E3',step:b.stepIndex,name:'capture:applyInstance',role:'drafter',ms:1,outcome:'ok'});
-  driver.readTasks=async()=>['QA1','QA2'].map(id=>({id,node:'QA',assignee:'yuan'}));
+  driver.readTasks=async()=>['QA1','QA2'].map(id=>({id,node:'QA',assignee:'qaPilot'}));
   await run();
   expect(b.message).toContain('待办不唯一');
   expect(executed.filter(s=>s.write)).toHaveLength(0);

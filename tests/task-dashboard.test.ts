@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { taskDashboard } from '../src/daemon/task-dashboard.js';
 import { ProgressHub, type Progress } from '../src/daemon/progress.js';
+import type { LiveFrame } from '../src/browser/live.js';
 
 function fixture():Progress {
   const now=Date.now(),at=(ms:number)=>new Date(now-ms).toISOString();
@@ -54,6 +55,17 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
   const previews=process.env.TASK_DASHBOARD_PREVIEW;
   try {
     const data=fixture();
+    data.lanes=[
+      {id:'W1',accounts:['yuan1','yuan2'],branchId:'A4.children',step:'核对第二条页记录的漏选提示'},
+      {id:'W2',accounts:['yuan3','yuan4'],branchId:'A5',step:'检查记录类型'}
+    ];
+    data.cases[4].mode='dedicated';
+    data.cases[2].lane='W2';
+    data.cases[2].diagnostic={kind:'hang',summary:'详情接口等待 20 秒，未返回响应',at:data.updated,
+      path:'C:\\Users\\test\\reports\\'+data.id+'\\diagnostics\\A3-3-102.json'};
+    data.issues[1].diagnostic={kind:'error',summary:'保存时模板校验失败',at:data.started,
+      path:'C:\\Users\\test\\reports\\'+data.id+'\\diagnostics\\B1.4-2-103.json'};
+    Object.assign(data.metrics,{activeLanes:2,parallelMs:105000,sumBranchMs:168000,speedup:1.6});
     const url=await hub.url(data);
     const page=await browser.newPage({viewport:{width:1400,height:970}});
     page.setDefaultTimeout(3200);
@@ -63,6 +75,8 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
     await page.getByText('实时连接').waitFor();
     await page.locator('#current h2').waitFor();
     expect(await page.locator('#fraction').innerText()).toContain('6 / 10');
+    expect(await page.locator('#parallel b').allInnerTexts()).toEqual(['2','1 分 45 秒','2 分 48 秒','1.60×']);
+    expect(await page.locator('.entry.current .lane').allInnerTexts()).toEqual(['W1','W2']);
     if(previews)await page.screenshot({path:join(previews,'gxp-task.png')});
     expect(await page.locator('#baseline').innerText()).toBe('导入基线');
     await page.locator('#legend button').filter({hasText:'通过'}).click();
@@ -91,6 +105,11 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
     expect(await page.locator('.entry').count()).toBe(1);
     await page.locator('#reset').click();
     await page.locator('#tab-issues').click();
+    expect(await page.locator('.diagnosis').allInnerTexts()).toEqual([
+      expect.stringMatching(/卡死诊断[\s\S]*详情接口等待 20 秒[\s\S]*A3-3-102\.json/),
+      expect.stringMatching(/错误诊断[\s\S]*保存时模板校验失败[\s\S]*B1\.4-2-103\.json/)
+    ]);
+    if(previews)await page.screenshot({path:join(previews,'gxp-diagnostics.png')});
     const firstIssue=page.locator('.entry').first();
     await firstIssue.locator('.branch').click();
     expect(await firstIssue.locator('.detail').count()).toBe(0);
@@ -107,7 +126,8 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
     await page.locator('#tab-time').click();
     expect(await page.locator('#results').innerText()).toContain('浏览器操作');
     expect(await page.locator('#results').innerText()).toContain('阻塞等待');
-    expect(await page.locator('.usage dd').allInnerTexts()).toEqual(['2.5 秒','4 次','1,570','未采集']);
+    expect(await page.locator('.usage').first().locator('dd').allInnerTexts()).toEqual(['2','1 分 45 秒','2 分 48 秒','1.60×']);
+    expect(await page.locator('.usage').last().locator('dd').allInnerTexts()).toEqual(['2.5 秒','4 次','1,570','未采集']);
     data.seq++;data.status='NEEDS_BATCH';data.cases[3].mode='assisted';
     data.object='已读回 3 个字段，等待下一操作组。';
     delete data.checklist!.warning;delete data.checklist!.pending;
@@ -130,11 +150,16 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
 
     data.cases[0].reason='</script><script>window.PWNED=1</script> token=secret-example';
     const html=taskDashboard(data);
+    expect(html).not.toContain('实时只读画面');
+    expect(html).not.toContain('yuan1');
     expect(html).not.toContain('secret-example');
     const report=join(dir,'index.html');
     await writeFile(report,html);
     await page.goto(pathToFileURL(report).href);
     await page.getByText('本地快照').waitFor();
+    expect(await page.locator('#parallel').innerText()).toContain('1.60×');
+    await page.locator('#tab-issues').click();
+    expect(await page.locator('.diagnosis').first().innerText()).toContain('A3-3-102.json');
     await page.locator('#tab-files').click();
     expect(await page.getByText('打开本地证据').getAttribute('href')).toBe('./a1/evidence.json');
     expect(await page.evaluate(()=>Object.hasOwn(window,'PWNED'))).toBe(false);
@@ -146,3 +171,65 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
     expect(errors).toEqual([]);
   } finally {hub.close();await browser.close();await rm(dir,{recursive:true,force:true});}
 },18000);
+
+it('两类看板按需开画面，认证时清屏，切账号、收起、刷新和离开立即退订',async()=>{
+  const previews=process.env.TASK_DASHBOARD_PREVIEW;
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const listeners=new Map<string,(frame:LiveFrame)=>void>();
+  const hub=new ProgressHub(undefined,(_id,user,send)=>{
+    listeners.set(user,send);
+    send({state:'idle'});
+    return ()=>listeners.delete(user);
+  });
+  try {
+    const task=fixture();
+    const page=await browser.newPage({viewport:{width:1280,height:920}});
+    page.setDefaultTimeout(4000);
+    const active=(...accounts:string[])=>expect.poll(()=>[...listeners.keys()]).toEqual(accounts);
+    const open=page.getByRole('button',{name:'开启实时画面'});
+    const image=page.getByAltText('实时只读画面');
+    const url=(await hub.url(task))!;
+    await page.goto(url);
+    await open.waitFor();
+    await active();
+    const jpeg=(await page.locator('#results').screenshot({type:'jpeg'})).toString('base64');
+    await open.click();
+    await page.getByText('等待当前账号进入业务页面').waitFor();
+    await active('yuan1');
+    const send=listeners.get('yuan1')!;
+    send({state:'frame',jpeg});
+    await image.waitFor();
+    await image.evaluate(el=>(el as HTMLImageElement).decode());
+    if(previews)await page.screenshot({path:join(previews,'gxp-live.png')});
+    send({state:'hidden'});
+    await page.getByText('登录认证中（画面已隐藏）').waitFor();
+    expect(await image.getAttribute('src')).toBeNull();
+    await page.getByRole('button',{name:'yuan2'}).click();
+    await active('yuan2');
+    send({state:'frame',jpeg}); // A delayed message from the previous account must not appear.
+    await page.getByText('等待当前账号进入业务页面').waitFor();
+    expect(await image.getAttribute('src')).toBeNull();
+    await page.setViewportSize({width:390,height:844});
+    listeners.get('yuan2')!({state:'frame',jpeg});
+    await image.waitFor();
+    expect(await page.evaluate(()=>document.body.scrollWidth)).toBe(390);
+    if(previews)await page.screenshot({path:join(previews,'gxp-live-mobile.png')});
+    await page.getByRole('button',{name:'关闭实时画面'}).click();
+    await active();
+    await open.click();
+    await active('yuan2');
+    await page.reload();
+    await open.waitFor();
+    await active();
+    expect(await image.getAttribute('src')).toBeNull();
+    const progress=(await hub.url({...task,id:'batch',mode:'dedicated',checklist:undefined}))!;
+    await page.goto(progress);
+    await open.click();
+    await active('yuan1');
+    listeners.get('yuan1')!({state:'hidden'});
+    await page.getByText('登录认证中（画面已隐藏）').waitFor();
+    if(previews)await page.screenshot({path:join(previews,'gxp-live-hidden.png')});
+    await page.close();
+    await active();
+  } finally {hub.close();await browser.close()}
+},20000);

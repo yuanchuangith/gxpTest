@@ -1,7 +1,8 @@
 import type { Progress } from './progress.js';
+import { snapshot, summaryScript, summaryStyles, viewer, viewerScript, viewerStyles } from './live-panel.js';
 
 export function dashboard(saved?:Progress){
-  const state=JSON.stringify(saved??null).replaceAll('<','\\u003c');
+  const state=snapshot(saved);
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GXP 验收进度</title>
@@ -35,17 +36,23 @@ button[aria-selected=true]{border-bottom-color:var(--teal);font-weight:650;color
 @media(max-width:620px){.summary{padding:17px}.counts{grid-template-columns:repeat(3,1fr);row-gap:11px}.stat:nth-child(3){border:0;padding-right:0}.stat:nth-child(4){padding-left:0}
 .stat b{font-size:18px}.bar{height:58px}.bar strong{font-size:15px}.head{align-items:start}h1{font-size:23px}.clock b{font-size:17px}.label{align-items:start;flex-direction:column;gap:4px}
 h2{font-size:16px}.entry{gap:8px;font-size:14px}.entry small,.time{font-size:12px}.tabs{padding:0 15px}#rows{padding:4px 15px}.grid{gap:15px;margin-top:15px}aside{padding:15px 17px}}
+${summaryStyles}
+.parallel{margin-top:18px}
+${saved?'':viewerStyles}
 </style></head><body>
 <header><div class="bar"><strong><svg class="brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h9M3 12h6M3 18h4M11 15l3 3 7-9"/></svg> GXP 验收进度</strong><small><i id="dot" class="dot"></i><span id="link">正在连接</span></small></div></header>
 <main>
 <div class="flex head"><div><h1 id="title">验收进度</h1><p class="meta" id="mode"></p></div><div class="clock"><small id="timelabel">已运行</small><b id="clock">00:00:00</b></div></div>
 <section class="summary"><div class="flex"><div class="label"><span id="status" class="state">等待中</span><h2 id="phase"></h2></div><strong id="fraction"></strong></div>
-<div class="track"><div id="fill" style="width:0"></div></div><div id="counts" class="counts"></div></section>
+<div class="track"><div id="fill" style="width:0"></div></div><div id="counts" class="counts"></div><div id="parallel" class="parallel" hidden></div></section>
+${saved?'':viewer}
 <div class="grid"><section class="panel"><nav class="tabs" role="tablist" aria-label="验收信息"></nav><div id="rows" role="tabpanel"></div></section>
 <aside class="panel"><h2 id="caseLabel">当前用例</h2><div class="focus"><div class="code" id="case"></div><strong id="caseTitle"></strong><p id="object" class="meta"></p></div>
 <small>最近更新</small><p id="updated"></p><small>批次标识</small><div id="id" class="time"></div></aside></div>
 <p id="note" class="note"></p></main>
 <script>
+${summaryScript}
+${saved?'':viewerScript}
 let data=${state},tab=0;
 const $=id=>document.getElementById(id),text=(id,t)=>{$(id).textContent=t};
 const el=(tag,t,cls='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=t;return n};
@@ -68,10 +75,24 @@ function rows(){
     const r=el('div','','entry');r.append(el('span',a,'time'),el('span',b),el('small',c),el('b',d,color));box.append(r);
   };
   if(tab===0)for(const r of [...data.lines].reverse())add(times(r.at),r.name,ms(r.ms),r.ok?'完成':'待核',r.ok?'good':'warn');
-  if(tab===1)for(const c of data.cases)add(c.id,c.title,c.total?c.step+' / '+c.total:'',labels[c.status]);
+  if(tab===1)for(const c of data.cases){
+    add(c.id,c.title,c.total?c.step+' / '+c.total:'',labels[c.status]);
+    if(c.lane)box.lastChild.firstChild.prepend(el('span',c.lane,'lane'));
+  }
   if(tab===2)for(const r of [...data.evidence].reverse())add(times(r.at),checks[r.check]||r.check,Object.entries(r.values).map(([k,v])=>(fields[k]||k)+' '+v).join(' · '),r.passed?'通过':'待核',r.passed?'good':'warn');
-  if(tab===3)for(const r of data.issues)add(r.caseId,r.index||labels[r.status],r.picture?'报告内有截图':'',labels[r.status],'warn');
-  if(tab===4)for(const [k,v] of Object.entries(data.metrics))add('',metrics[k]||k.replace(/^phase:/,''),ms(v));
+  if(tab===3)for(const r of data.issues){
+    const row=data.cases.find(c=>c.id===r.caseId);
+    add(r.caseId,r.index||row?.title||labels[r.status]||r.status,r.picture?'报告内有截图':'',labels[r.status]||r.status,'warn');
+    const d=r.diagnostic||row?.diagnostic;
+    if(!d)continue;
+    const detail=el('div','','diagnosis');
+    detail.append(el('b',(d.kind==='hang'?'卡死诊断':'错误诊断')+' · '+times(d.at)),el('p',d.summary),el('code',d.path));
+    box.append(detail);
+  }
+  if(tab===4){
+    for(const [k,v] of parallelValues(data,ms))add('',parallelLabels[k],v);
+    for(const [k,v] of Object.entries(data.metrics))if(!parallelLabels[k])add('',metrics[k]||k.replace(/^phase:/,''),ms(v));
+  }
   if(!box.children.length)box.append(el('p',['等待首个操作回执','暂无用例','尚无核库结果','暂无异常','尚无计时数据'][tab],'empty'));
 }
 ['执行记录','用例明细','核库结果','异常证据','性能统计'].forEach((name,i)=>{
@@ -79,21 +100,23 @@ function rows(){
   b.setAttribute('aria-label',name);
   const fit=()=>{b.textContent=innerWidth<620?['记录','用例','核库','异常','性能'][i]:name};
   fit();window.addEventListener('resize',fit);
-  b.onclick=()=>{tab=i;document.querySelectorAll('button').forEach(n=>n.setAttribute('aria-selected',String(n===b)));if(data)rows()};
+  b.onclick=()=>{tab=i;document.querySelectorAll('.tabs button').forEach(n=>n.setAttribute('aria-selected',String(n===b)));if(data)rows()};
   document.querySelector('nav').append(b);
 });
 function draw(){
+  ${saved?'':'updateViewer(data);'}
   const p=data,active=p.cases.find(c=>c.id===p.current)||p.cases.at(-1),native=p.mode==='native';
   text('title',p.title);text('phase',p.phase);text('status',status[p.status]||p.status);
   text('mode',({codex:'Codex',antigravity:'Antigravity',cli:'CLI'}[p.host]||p.host)+' · '+(native?'原生浏览器 · 观察记录':'专用 Playwright'));
-  text('case',active.id);text('caseTitle',active.title);text('object',p.object);text('updated',times(p.updated));text('id',p.id.slice(0,8));
+  parallelSummary(p,ms);
+  text('case',[active?.lane,active?.id].filter(Boolean).join(' · '));text('caseTitle',active?.title||'');text('object',p.object);text('updated',times(p.updated));text('id',p.id.slice(0,8));
   text('caseLabel',p.status==='FINISHED'?'最后用例':'当前用例');
   text('timelabel',p.status==='AWAITING_CONFIRMATION'?'等待核准':native?'观察时长':'已运行');
-  const single=!native&&p.cases.length===1,done=single?Math.min(active.step,active.total):p.cases.length-p.counts.PENDING,total=single?active.total:p.cases.length;
+  const single=!native&&p.cases.length===1,done=single?Math.min(active.step,active.total):p.cases.length-(p.counts.PENDING||0),total=single?active.total:p.cases.length;
   if(!$('fill').dataset.started){$('fill').style.transition='none';$('fill').dataset.started='1'}else $('fill').style.transition='';
   text('fraction',done+' / '+total+(single?' 步':' 项'));$('fill').style.width=(100*done/Math.max(1,total))+'%';
   $('counts').replaceChildren(...Object.entries(labels).map(([s,t])=>{
-    const n=el('div','','stat');n.append(el('span',t),el('b',p.counts[s],!p.counts[s]?'':s==='PASSED'?'good':s==='FAILED'?'bad':['BLOCKED','UNVERIFIED'].includes(s)?'warn':''));return n;
+    const n=el('div','','stat');n.append(el('span',t),el('b',p.counts[s]||0,!p.counts[s]?'':s==='PASSED'?'good':s==='FAILED'?'bad':['BLOCKED','UNVERIFIED'].includes(s)?'warn':''));return n;
   }));
   text('note',native?'原生观察记录仅显示最近上报的业务节点，不代替自动执行回执。':'只读进度 · 刷新或关闭页面不会影响测试。');
   tick();rows();
@@ -105,6 +128,7 @@ else{
   stream.onopen=()=>connection('已连接',true);
   stream.onerror=()=>connection('连接中断 · 正在重连',false);
   stream.addEventListener('snapshot',e=>{data=JSON.parse(e.data);draw()});
+  ${saved?'':"stream.addEventListener('handoffs',e=>{if(data){data.handoffs=JSON.parse(e.data);updateViewer(data)}});"}
   stream.addEventListener('delta',e=>{
     const d=JSON.parse(e.data);
     if(!data||d.seq<=data.seq)return;

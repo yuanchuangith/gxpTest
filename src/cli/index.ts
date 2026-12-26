@@ -24,7 +24,7 @@ cli.command('init-credentials').description('创建本机自动登录凭据模�
 cli.command('set-account').description('本人在本机终端登记或更新专用测试账号，存入系统凭据管理器')
   .option('--role <role>','单个逻辑角色（不指定范围时默认为 drafter）')
   .option('--roles <list>','同一账号的多个逻辑角色，用逗号分隔')
-  .option('--identity <id>','配置中使用同一完整测试账号 ID 的所有角色')
+  .option('--identity <id>','指定测试账号 ID 的角色或并行泳道凭据')
   .action(async opts=>{
     if(!existsSync(configPath)) throw new Error('请先配置并核实隔离测试环境');
     const config=loadConfig();
@@ -75,6 +75,7 @@ issue.command('update').requiredOption('--issue-id <id>').requiredOption('--note
   .action(opts=>send({op:'issue',issue:{kind:'update',...opts}}));
 for(const name of ['login','session','view','learn','discover','inspect']){
   const cmd=cli.command(name).option('--role <role>','逻辑角色','drafter');
+  if(name==='login')cmd.option('--no-headless','本人显式打开可见专用窗口').option('--manual','由本人登录，不自动填写');
   if(name==='view')cmd.description('生成当前测试页只读快照链接，仅本机可看，90 秒有效');
   if(name==='inspect')cmd.requiredOption('--component <key>');
   if(name==='learn'||name==='discover')cmd.requiredOption('--page <route>');
@@ -93,6 +94,7 @@ cli.command('import').requiredOption('--review-spec <path>','Write 单版文件�
 for(const name of ['plan','run']){
   const cmd=cli.command(name).option('--action <code>').option('--suite <name>',suites.join(' / '))
     .option('--page <route>','smoke 业务地图路由').option('--role <role>','smoke 测试角色')
+    .option('--auto-seed','允许定向 smoke 缺数据时按已标定的上游流程造数及审批')
     .option('--execution-mode <mode>','dedicated / native')
     .option('--parameters <path>','本次样板业务参数 JSON 路径')
     .option('--import-id <uuid>','导入凭据');
@@ -108,7 +110,7 @@ for(const name of ['plan','run']){
       if(opts.executionMode==='native')throw new Error('原生清单任务请在 Codex 或 Antigravity 宿主中规划');
       if(opts.drafts)opts.drafts=JSON.parse(readFileSync(opts.drafts,'utf8').replace(/^\uFEFF/,''));
     }else if(opts.itemIds||opts.drafts)throw new Error('--item-ids 和 --drafts 只适用于 --suite acceptance');
-    if(opts.planId&&(opts.suite||opts.action||opts.importId||reviewSpec||opts.parameters||opts.executionMode||opts.page||opts.role))
+    if(opts.planId&&(opts.suite||opts.action||opts.importId||reviewSpec||opts.parameters||opts.executionMode||opts.page||opts.role||opts.autoSeed))
       throw new Error('已有计划不允许替换范围、参数或执行模式');
     if(opts.parameters)opts.parameters=scenarioSchema.parse(JSON.parse(readFileSync(opts.parameters,'utf8').replace(/^\uFEFF/,'')));
     if(reviewSpec){
@@ -125,9 +127,14 @@ for(const action of ['next','pause','resume','cancel'] as const){
   task.command(action).requiredOption('--task-id <uuid>','清单任务编号')
     .action(({taskId})=>send({op:'task',command:{action,taskId}}));
 }
+task.command('handoff').description('请本人在实时画面接管指定的专用业务标签')
+  .requiredOption('--task-id <uuid>','任务编号').requiredOption('--run-id <uuid>','当前执行段编号')
+  .requiredOption('--role <role>','已绑定的角色')
+  .action(({taskId,runId,role})=>send({op:'task',command:{action:'handoff',taskId,runId,role}}));
 task.command('retry').requiredOption('--task-id <uuid>','清单任务编号')
   .option('--restored <ids...>','已确认前置恢复的分支 ID')
-  .action(({taskId,restored})=>send({op:'task',command:{action:'retry',taskId,restored}}));
+  .option('--action-codes <codes...>','刚发布的动作编码；复测受影响的分支与此前失败项')
+  .action(({taskId,restored,actionCodes})=>send({op:'task',command:{action:'retry',taskId,restored,actionCodes}}));
 async function auditOverride(){
   if(!process.stdin.isTTY||!process.stdout.isTTY)throw new Error('请本人在交互式终端提供业务值');
   const reader=createInterface({input:process.stdin,terminal:true,historySize:0,

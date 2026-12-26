@@ -120,9 +120,44 @@ export async function chooseFile(root: Locator, code: string, frame: Frame, time
   await panel.waitFor({state:'hidden',timeout});
 }
 
+/** Never search via a page-wide input or a business form. The server may do a
+ * partial match, so this is only a shortcut to the existing exact row checks. */
+export async function searchTable(root:Locator,keys:{rowKey?:string;taskId?:string;instanceId?:string},
+  verify:()=>Promise<void>){
+  const candidates=root.locator('input:is([type=search],[role=searchbox],[data-search-key],.ant-input-search input,'+
+    '[placeholder*="搜索"],[placeholder*="查询"],[placeholder*="编号"],[placeholder*="单号"],[placeholder*="实例"])'+
+    ':not([type=password],[disabled],[readonly],[autocomplete=username],[role=combobox],'+authFields+')')
+    .filter({visible:true});
+  if(await candidates.count()!==1)return;
+  const kind=await candidates.evaluate(el=>{
+    const input=el as HTMLInputElement;
+    if(input.form||input.closest('tbody,[role=row],[data-write],.ant-select,.gui-signature,.ant-input-password')||
+       !['text','search'].includes(input.type))return;
+    const hint=[input.getAttribute('data-search-key'),input.placeholder,input.getAttribute('aria-label'),input.name]
+      .filter(Boolean).join(' ');
+    if(/验证码|密码|用户|账号|captcha|otp|token|password|login/i.test(hint))return;
+    if(/实例|流程编号|instance/i.test(hint))return 'instance';
+    if(/任务|待办|task/i.test(hint))return 'task';
+    return 'search';
+  });
+  if(!kind)return;
+  const key=keys.rowKey??(kind==='instance'?keys.instanceId:kind==='task'?keys.taskId:keys.taskId??keys.instanceId);
+  if(!key?.trim()||key.length>160||/[\r\n]/.test(key))return;
+  const current=await candidates.inputValue();
+  if(current&&current!==key)return;
+  if(!current){
+    await verify();
+    await candidates.fill(key);
+    if(await candidates.inputValue()!==key)throw new Blocked('列表搜索条件与完整业务键不符');
+    await verify();
+    await candidates.press('Enter');
+  }
+  return key;
+}
+
 /** Require exact row identity, never a prefix or a row index. */
 export async function rowFor(root: Locator, key: string, frame: Frame, timeout: number,
-  verify:()=>Promise<void>) {
+  verify:()=>Promise<void>,filter=true) {
   if (!key.trim()) throw new Blocked('未指定记录行标识');
   const row = root.locator('tr,[role=row]').filter({visible:true}).filter({
     has:frame.getByText(key,{exact:true})
@@ -133,6 +168,11 @@ export async function rowFor(root: Locator, key: string, frame: Frame, timeout: 
   const active = pager.locator('.ant-pagination-item-active');
   const busy = root.locator('.ant-spin-spinning:visible,[aria-busy=true]:visible');
   const deadline = Date.now() + timeout;
+  if(filter&&await searchTable(root,{rowKey:key},verify)){
+    await match.first().waitFor({state:'visible',timeout}).catch(()=>{});
+    await busy.first().waitFor({state:'hidden',timeout:Math.max(1,deadline-Date.now())});
+    return one(match,'指定记录行',Math.max(1,deadline-Date.now()));
+  }
   await match.first().or(pager).first().waitFor({state:'attached',timeout});
   const visited = new Set<string>();
   while (Date.now() < deadline) {

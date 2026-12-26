@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
 import type { LookClient } from '../integrations/index.js';
 import type { Store } from '../storage/index.js';
-import { key, type BrowserOptions } from '../types.js';
+import { Blocked, key, type BrowserOptions } from '../types.js';
+import { accountKey } from '../config.js';
 
 // Discovery is a structured observation, never a locator supplied by a page or a host.
 const sensitive = /password|passwd|token|cookie|secret|signature|credential|auth|captcha|^otp$|^mfa$|^audit|^login/i;
@@ -33,20 +34,26 @@ type Registry = {
 };
 
 export interface LearningScope {
-  environment:string; origin?:string; projectId:string; appId:string; orgId:string; role:string;
+  environment:string; origin?:string; projectId:string; appId:string; orgId:string; role:string; identity?:string;
   host:string; mode:string; branchId:string; runId:string;
   publications:Array<{code:string;refId:string;designId:string}>;
   receipts?:Array<{control:string;objectId:string}>;
 }
 
-function registryKey(s:LearningScope) {
+export function registryKey(s:LearningScope) {
   const target = [s.environment,s.projectId,s.appId,s.orgId,s.role,s.host,s.mode,s.branchId];
   if(s.origin)target.push(s.origin);
+  if(s.identity!==undefined)target.push(accountKey(s.identity));
   const pins = s.publications.map(p=>[p.code,p.refId,p.designId]).sort((a,b)=>a[0].localeCompare(b[0]));
   if (!pins.length || new Set(pins.map(p=>p[0])).size!==pins.length ||
       [...target,...pins.flat()].some(v=>!v?.trim()||v.startsWith('@'))) return;
   return JSON.stringify([...target,pins]);
 }
+
+export type MenuPath=Array<{kind:'top'|'left'|'item'|'address'|'entry';label:string}>;
+export type MenuCache={
+  path?:MenuPath; hit:()=>void; save:(path:MenuPath)=>void; invalidate:()=>void
+};
 
 const knownTypes:Record<Discovery['kind'],RegExp> = {
   field:/^(?:input|textbox|textarea|inputnumber|number|numberbox|date|datepicker|textinput|multilinetext)$/,
@@ -126,10 +133,14 @@ function requalified(registry:Registry,control:string,runId:string,evidence:stri
 function selector(thing:z.infer<typeof anchor>) {
   return '['+thing.attribute+'="'+thing.key+'"]';
 }
+// Page IDs have a runtime suffix; match the entire route token, not a substring of another route.
+export function pageContainer(route:string) {
+  if(!key.safeParse(route).success)throw new Blocked('页面路由不合法');
+  const token = 'pageContainer_'+route;
+  return ':is([class~="'+token+'"],[class^="'+token+'--"],[class*=" '+token+'--"])';
+}
 export function component(binding:Binding|Discovery):BrowserOptions['components'][string] {
-  const token = 'pageContainer_'+binding.page;
-  // Page IDs have a runtime suffix; match the entire route token, not a substring of another route.
-  let scope = ':is([class~="'+token+'"],[class^="'+token+'--"],[class*=" '+token+'--"])';
+  let scope=pageContainer(binding.page);
   if (binding.container) scope += ' '+selector(binding.container);
   return {
     scope, selector:selector({attribute:binding.attribute,key:binding.componentKey}),
@@ -139,6 +150,23 @@ export function component(binding:Binding|Discovery):BrowserOptions['components'
 
 export class Learning {
   constructor(private store:Store) {}
+
+  /** Cache static menu labels and navigation regions only. No URLs, user input or business IDs. */
+  menu(scope:LearningScope,module:string,page:string,hit=()=>{}):MenuCache|undefined {
+    const registry=registryKey(scope);
+    if(!registry||!scope.identity||!scope.origin||!key.safeParse(page).success)return;
+    const id=JSON.stringify([registry,module]);
+    const read=()=>this.store.find<Record<string,MenuPath>>('verified-menus',id)??{};
+    return {
+      get path(){return read()[page]},hit,
+      save:path=>this.store.put('verified-menus',id,{...read(),[page]:path}),
+      invalidate:()=>{
+        const paths=read();
+        delete paths[page];
+        this.store.put('verified-menus',id,paths);
+      }
+    };
+  }
 
   list(scope:LearningScope) {
     const id = registryKey(scope);

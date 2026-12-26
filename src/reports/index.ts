@@ -12,7 +12,7 @@ export function brief(b:Batch){
     host:b.host,executionMode:b.executionMode,scenario:b.scenario,phase:b.phase,eventSeq:b.eventSeq,metrics:b.metrics,evidence:b.evidence,
     current:b.plan.cases[b.caseIndex]?.id,step:b.stepIndex+1,total:results.length,
     updated:b.updatedAt,totals,passed:b.status==='FINISHED'&&totals.PASSED===results.length,
-    message:b.message,pending:b.pending?.label,smoke:b.smoke,results};
+    message:b.message,pending:b.pending?.label,smoke:b.smoke,results,lane:b.lane,diagnostic:b.diagnostic};
 }
 function esc(s:string|number){
   return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -21,6 +21,14 @@ function esc(s:string|number){
 export function report(b:Batch) {
   const data=brief(b),dir=folder(b);
   mkdirSync(dir,{recursive:true});
+  const seed=b.smoke?.seed;
+  const preconditions=seed?`<details open><summary>前置数据 · ${seed.status==='READY'?'已核实':seed.status==='BLOCKED'?'阻塞':'核对中'}</summary>
+    <div>复用：${esc(seed.reused.join('、')||'无')} · 新建：${esc(seed.created.join('、')||'无')} · 签名 ${seed.auditCount} 次</div>
+    <div>查库 ${seed.timings.probeMs} ms · 造数 ${seed.timings.seedMs} ms · 复核 ${seed.timings.verifyMs} ms</div>
+    ${(seed.batches??[]).map(r=>'<div>'+esc(r.caseId+' · '+r.batch+(r.recordId?' · '+r.recordId:''))+'</div>').join('')}
+    ${seed.blocked?'<p>'+esc(seed.blocked.nodeId+'：'+seed.blocked.reason)+
+      (seed.blocked.screenshot?' <a href="'+esc(path.relative(dir,seed.blocked.screenshot).split(path.sep).join('/'))+'">查看阻塞截图</a>':'')+'</p>':''}
+    </details>`:'';
   const details=data.results.map(r=>{
     const c=b.plan.cases.find(c=>c.id===r.id)!;
     return {...r,actions:c.actions,sources:c.sources,requirements:c.requirementIds,
@@ -32,9 +40,12 @@ export function report(b:Batch) {
   writeFileSync(json,JSON.stringify({...data,results:details,records,planId:b.plan.id,
     published:b.publication,events:b.events,processedTasks:b.tasks,task:b.task,rejections:b.rejections,choices:b.choices,
     receipts:b.receipts,switchStates:b.switchStates},null,2));
+  const diagnostic=(ref:Batch['diagnostic'])=>ref?'<p>'+esc(ref.summary)+' · '+
+    (ref.path?'<a href="'+esc(path.relative(dir,ref.path).split(path.sep).join('/'))+'">查看诊断</a>':'诊断目录不可用')+'</p>':'';
   const rows=details.map(r=>`<article><header><b class="${r.status}">${r.status}</b>
     <span>${esc(r.id)}　${esc(r.title)}</span><small>${r.durationMs} ms</small></header>
     <p>${r.issueId?'问题 '+esc(r.issueId)+' · ':''}${esc(r.message??'')} ${r.screenshot?'<a href="'+esc(r.screenshot)+'">查看截图</a>':''}</p>
+    ${diagnostic(r.diagnostic)}
     <details><summary>执行记录 · ${esc(r.actions.join(' / '))}</summary>
     ${b.events.filter(e=>e.caseId===r.id).map(e=>'<div>'+esc(e.role+' · '+e.name+' · '+e.outcome+' · '+e.ms+' ms')+'</div>').join('')}
     </details></article>`).join('');
@@ -52,6 +63,9 @@ export function report(b:Batch) {
   <h1>${esc(b.plan.suite)} · ${data.passed?'全部通过':esc(data.status)}</h1>
   <p>${b.issueId?'问题 '+esc(b.issueId)+' · ':''}${esc(b.message??'')}　<a href="report.json">查看明细 JSON</a></p>
   <section>通过 ${data.totals.PASSED}　失败 ${data.totals.FAILED}　阻塞 ${data.totals.BLOCKED}　未验证 ${data.totals.UNVERIFIED}　跳过 ${data.totals.SKIPPED}　待执行 ${data.totals.PENDING}</section>
+  ${b.lane?'<p>泳道 '+esc(b.lane)+'</p>':''}
+  ${data.diagnostic&&!details.some(r=>r.diagnostic?.path===data.diagnostic?.path)?diagnostic(data.diagnostic):''}
+  ${preconditions}
   <details><summary>性能统计</summary>${Object.entries(b.metrics??{}).map(([name,ms])=>'<div>'+esc(name)+' · '+ms+' ms</div>').join('')}</details>
   <details><summary>核库结果</summary>${(b.evidence??[]).map(e=>'<div>'+esc(e.check)+' · '+(e.passed?'通过':'待核')+' · '+esc(JSON.stringify(e.values))+'</div>').join('')}</details>
   ${(b.choices??[]).map(r=>'<p>'+esc(r.caseId+' · '+r.component+' · '+r.values.map(v=>v.value+' '+v.label).join('，'))+

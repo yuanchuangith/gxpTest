@@ -292,7 +292,7 @@ export class Component {
       throw new Blocked('缺少操作值：' + this.key);
     }
     if (action === 'selectRow') {
-      const row = await rowFor(target,value!,this.frame,this.timeout,verify);
+      const row = await rowFor(target,value!,this.frame,this.timeout,verify,!step.ordinal);
       if(step.ordinal && !await row.evaluate((node,ordinal)=>{
         const visibleRows=[...node.parentElement!.querySelectorAll(':scope > tr,:scope > [role=row]')]
           .filter(r=>r.getClientRects().length && !r.classList.contains('ant-table-measure-row'));

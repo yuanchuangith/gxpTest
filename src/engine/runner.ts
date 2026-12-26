@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { diagnose, executionAborted, HangTimeout, heartbeat, watch, watchRole } from '../storage/diagnostics.js';
 import { advance } from '../workflow/index.js';
 import { checkedError } from '../config.js';
 import { AssertionFailure, Blocked, type UiStep } from '../types.js';
@@ -17,9 +18,13 @@ export function makeVars(batch:string,runId:string,vars:Vars){
   }
   return result;
 }
-export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,dir:string,
-  observe?:(role:string,steps:UiStep[])=>Promise<void>){
-  const running=()=>b.status==='RUNNING';
+export async function runBatch(b:Batch,driver:Driver,look:Look,persist:(critical?:boolean)=>void,dir:string,
+  observe?:(role:string,steps:UiStep[])=>Promise<void>,parentRunning?:()=>boolean){
+  const running=()=>{
+    if(executionAborted())return false;
+    if(b.status==='RUNNING'&&parentRunning&&!parentRunning())b.status='STOPPING';
+    return b.status==='RUNNING';
+  };
   async function refreshRelease(){
     await look.verifyScope();
     b.publication=await look.verifyPublication(b.plan.actions,'current_published');
@@ -36,12 +41,19 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
     phaseStart=Date.now();
   }
   const current=()=>b.plan.cases[b.caseIndex];
-  const save=()=>{b.updatedAt=new Date().toISOString();persist()};
+  const save=(critical=true)=>{
+    if(executionAborted())return;
+    heartbeat();b.updatedAt=new Date().toISOString();persist(critical);
+  };
+  const scope=(action:string)=>({
+    config:b.config,runId:b.id,dir,caseId:current()?.id??'setup',step:b.stepIndex+1,
+    action,role,identity:b.sessions[role]?.identity,driver,...(b.lane?{lane:b.lane}:{})
+  });
   const stage=(name:string)=>{
     if(name==='打开申请页')formStart=Date.now();
     if(name==='发起并核对回执'&&formStart){add('formMs',Date.now()-formStart);formStart=0}
     if(name!==phase){finishPhase();b.phase=phase=name}
-    b.stepStartedAt=new Date().toISOString();save();
+    b.stepStartedAt=new Date().toISOString();save(false);
   };
   const emit=(name:string,since:number,outcome='ok')=>{
     if(!name.startsWith('workflow:'))add(name.startsWith('db:')?'lookMs':'browserMs',Date.now()-since);
@@ -63,6 +75,7 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
   };
   const ui=async(as:string,s:UiStep,task?:Approval)=>{
     role=as;
+    watchRole(role,b.sessions[role]?.identity);
     if(!running())throw new Blocked('批次暂停');
     if(s.action==='open' && b.config.navigation[s.component]?.length){
       const path=b.config.navigation[s.component];
@@ -75,6 +88,19 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
     }
     await bound(role);
     const step=resolveStep(s,b.vars);
+    if(step.handoff){
+      if(step.action!=='wait'||step.write||b.pending||!driver.requestHuman)
+        throw new Blocked('仅无待核写入的专用等待步骤可请求人工接管');
+      stage('等待本人操作 · '+step.component);
+      const start=Date.now();
+      await driver.requestHuman(role);
+      add('manualMs',Date.now()-start);
+      if(!running())throw new Blocked('人工接管期间批次已中断');
+      // Handback only restores input ownership. Rebind the original identity
+      // and still run the actual wait/assertion below on the resulting page.
+      await bound(role);
+      stage(phaseOf(step));
+    }
     const label=s.action+':'+(s.saveAs||s.component);
     let before=Date.now();
     if(step.write){
@@ -118,6 +144,7 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
     let dispatched=false;
     try{
       const result=await driver.execute(role,step);
+      if(executionAborted())return;
       if(step.action==='capture'){
         if(!step.saveAs||!result)throw new Blocked('没有取得业务键 '+step.component);
         assign(b.vars,step.saveAs,result);
@@ -146,6 +173,7 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
           throw error;
         }
         if(!record.message)throw new Blocked('未取得本次发起的新提示，保留原单');
+        if(executionAborted())return;
         delete b.pending;
         if(!record.message.includes(contains[0])) throw new Blocked('其他校验先拦截：'+record.message);
         if(!contains.every(text=>record.message.includes(text)))
@@ -158,7 +186,7 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
         if(!sample)throw new Blocked('未绑定样板断言');
         await sample.receipt(step);
       }
-      if(step.write && !task)delete b.pending;
+      if(step.write&&!task&&!executionAborted())delete b.pending;
     } catch(e) {
       if(!dispatched)emit(label,before,'interrupted');
       throw e;
@@ -169,8 +197,12 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
     if(b.pending&&!b.pending.taskId)throw new Blocked('上次写入结果不明：'+b.pending.label+'。禁止原地重放，请人工核对单据');
     if(b.plan.executionMode==='native')throw new Blocked('原生观察记录禁止进入专用执行器');
     stage('核对身份和版本');
-    for(const role of b.plan.roles){
-      if(!isDeepStrictEqual(await driver.session(role,true),b.sessions[role]))throw new Blocked('登录状态发生变化：'+role);
+    save();
+    for(const as of b.plan.roles){
+      role=as;
+      await watch(scope('核对身份'),async()=>{
+        if(!isDeepStrictEqual(await driver.session(role,true),b.sessions[role]))throw new Blocked('登录状态发生变化：'+role);
+      });
     }
     if(sample){
       if(!b.config.automation?.allowSelfReview || b.sessions.drafter.identity!==b.config.automation.accountId)
@@ -178,7 +210,7 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
       assign(b.vars,'loginAccount',b.sessions.drafter.identity);
     }
     const checkStart=Date.now();
-    await refreshRelease();
+    await watch(scope('核对发布版'),refreshRelease);
     add('lookMs',Date.now()-checkStart);
     for(;current()&&running();){
       const c=current();
@@ -193,37 +225,46 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
         while(b.stepIndex<c.steps.length&&running()){
           const step=c.steps[b.stepIndex],since=Date.now();
           stage(phaseOf(step));
-          if(step.action==='workflow'){
-            const names={change:['changeNewInstance','changeRevisionInstance'],new:['newInstance'],revision:['revisionInstance'],
-              recordApply:['applyInstance'],reissue:['reissueInstance']};
-            if(!names[step.flow].includes(step.instance))throw new Blocked('流程实例与流程类型不匹配');
-            if(!sample)await look.check(step.instance,b.vars);
-            await advance({driver,batch:b,step,save,interrupted:()=>!running(),ui,verifyTask:sample?.verifyTask,phase:stage});
-            if(!running())break;
-            emit('workflow:'+step.flow,since);
-          } else if(step.action==='db'){
-            if(sample)await sample.database(step.check);
-            else{
-              const vars=await look.check(step.check,b.vars);
-              for(const [name,value] of Object.entries(vars??{}))assign(b.vars,name,value);
-              if(b.task)(b.evidence??=[]).push({at:new Date().toISOString(),check:step.check,passed:true,
-                values:{bindings:Object.keys(vars??{}).length}});
-              emit('db:'+step.check,since);
-            }
-          } else if(step.action==='fill'){
-            const group=textGroup(c.steps,b.stepIndex,b.config.browser.components).map(s=>resolveStep(s,b.vars));
-            if(!group.length)await ui(c.role,step);
-            else {
-              await bound(c.role);
-              await observe?.(c.role,group);
-              if(!running())break;
-              const {count}=await driver.executeBatch(c.role,group);
-              if(count!==group.length)throw new Blocked('表单字段未完整写入');
-              emit('fill:'+group.map(s=>s.component).join(','),since);
-              b.stepIndex+=count-1;
-            }
-          } else await ui(c.role,step);
-          b.stepIndex++;save();
+          const action=step.action==='workflow'?step.flow:step.action==='db'?step.check:step.component;
+          await watch(scope(step.action+':'+action),async()=>{
+            if(step.action==='workflow'){
+              const names={change:['changeNewInstance','changeRevisionInstance'],new:['newInstance'],revision:['revisionInstance'],
+                recordApply:['applyInstance'],reissue:['reissueInstance']};
+              if(!names[step.flow].includes(step.instance))throw new Blocked('流程实例与流程类型不匹配');
+              if(!sample)await look.check(step.instance,b.vars);
+              await advance({driver,batch:b,step,save,interrupted:()=>!running(),ui,verifyTask:sample?.verifyTask,
+                phase:name=>{if(name!==phase)stage(name)}});
+              if(!running())return;
+              emit('workflow:'+step.flow,since);
+            } else if(step.action==='db'){
+              if(sample)await sample.database(step.check);
+              else{
+                const vars=await look.check(step.check,b.vars);
+                if(executionAborted())return;
+                for(const [name,value] of Object.entries(vars??{}))assign(b.vars,name,value);
+                if(b.task)(b.evidence??=[]).push({at:new Date().toISOString(),check:step.check,passed:true,
+                  values:{bindings:Object.keys(vars??{}).length}});
+                emit('db:'+step.check,since);
+              }
+            } else if(step.action==='fill'){
+              const group=textGroup(c.steps,b.stepIndex,b.config.browser.components).map(s=>resolveStep(s,b.vars));
+              if(!group.length)await ui(c.role,step);
+              else {
+                await bound(c.role);
+                await observe?.(c.role,group);
+                if(!running())throw new Blocked('批次暂停');
+                const {count}=await driver.executeBatch(c.role,group);
+                if(executionAborted())return;
+                if(count!==group.length)throw new Blocked('表单字段未完整写入');
+                emit('fill:'+group.map(s=>s.component).join(','),since);
+                b.stepIndex+=count-1;
+              }
+            } else await ui(c.role,step);
+          });
+          if(executionAborted())return;
+          if(step.action==='workflow'&&!running())break;
+          b.stepIndex++;
+          save(step.action==='workflow'||step.action!=='db'&&!!(step.write||step.receipt));
         }
         if(b.stepIndex<c.steps.length)break;
         b.results.push({id:c.id,title:c.title,status:'PASSED',step:b.stepIndex,
@@ -231,17 +272,24 @@ export async function runBatch(b:Batch,driver:Driver,look:Look,persist:()=>void,
           screenshot:c.steps.some(s=>s.action==='workflow'||s.action==='db')?await picture('key'):undefined});
       }catch(e){
         if(!running()&&!b.pending)break;
-        const status=e instanceof AssertionFailure&&(sample||b.task)?'FAILED':b.pending?'UNVERIFIED':e instanceof AssertionFailure?'FAILED':e instanceof Blocked?'BLOCKED':'UNVERIFIED';
+        const diagnostic=await diagnose(scope('用例执行'),e);
+        b.diagnostic=diagnostic;
+        const status=e instanceof HangTimeout?'BLOCKED':e instanceof AssertionFailure&&(sample||b.task)?'FAILED':b.pending?'UNVERIFIED':e instanceof AssertionFailure?'FAILED':e instanceof Blocked?'BLOCKED':'UNVERIFIED';
         b.message=checkedError(e);
         b.results.push({id:c.id,title:c.title,step:b.stepIndex+1,status,message:b.message,
-          screenshot:await picture('issue'),durationMs:Date.now()-started});
+          diagnostic,screenshot:e instanceof HangTimeout?undefined:await picture('issue'),durationMs:Date.now()-started});
         if(status!=='FAILED'||b.pending){b.status='BLOCKED';save();return}
       }
       b.caseIndex++;b.stepIndex=0;save();
     }
+    // The last task can be a Look read with no subsequent browser call.
+    // Do not revoke the operator's lease just because that read completed.
+    if(running())await driver.waitForHandback?.();
     b.status=b.status==='STOPPING'?'STOPPED':b.status==='PAUSING'?'PAUSED':'FINISHED';
   }catch(e){
+    if(executionAborted())return;
     b.status='BLOCKED';b.message=checkedError(e);
+    b.diagnostic=await diagnose(scope('初始化批次'),e);
   }finally{
     finishPhase();
     metrics.elapsedMs=Date.now()-Date.parse(b.startedAt);

@@ -4,11 +4,29 @@
 
 ## 先确定能测什么
 
+仅当当前授权包含额外新建、发起和审批时，在规划时传 `autoSeed:true`。看 `seedTargets` 核对分支、上游及可能执行的用例。专用或半自动分支按[业务地图](business-map-guide.md)先查库、再按需备样。原单、A4/B2 等已有样本链和原生操作不改用通用造数。待核写入只核对原回执，不能通过再次 `start` 或 `batch` 重发。
+
 `build_test_plan` 的 `modes` 是调度方式，`traceability.direct` 才是严格的 Write 用例匹配。动作相同仅说明相关。缺口先区分待备样、缺少设备或账号、缺少操作和缺证。只在需要时用 `detail:true` 取对应主项的 `jobs`，不要反复取完整交接。
 
 - 复用已登记的步骤、事实和核验。尚未登记的新主项，应当确实引用同一人工规则。例如新增 A7 引用了 D-01，可传 `drafts:[{itemId:"A7",compose:[{recipe:"A4.children",rule:"D-01",assertions:[{field:"attempts",op:"count",value:2}]}]}]`。与 A4 同时选中只执行一次，附加断言独立判定。
 - 已有分支只加断言：`{itemId:"A4",recipe:"A4.children",rule:"D-01",assertions:[{field:"attempts",op:"count",value:2}]}`。支持 equals、same、different、count。不可用事后结果修订预期，不接受可执行脚本、SQL、任意操作名或任意定位器。
 - 先用业务地图、发布版元数据和可见页面找入口，结合受控样本的独立来源做唯一匹配。无唯一对象或没有已实现的操作原语，保留具体缺口，继续独立分支。不要凭猜测写入。
+
+## 让执行器分配泳道
+
+把整份清单交给一个任务。`automation.parallel` 未配置或 `maxConcurrency:1` 时沿用单路。开启后，执行器先按站点、机构和数据条件核对共享前置；必要且已授权时创建一次，核库后只向下游共享已确认的值。个人数据不跨账号借用。
+
+两个测试号可分别执行只读、明确单人分支和独立快测。双人审批或可能双签的写操作一次租下整组账号；有两对独立账号时可并跑两条审批流。每路用自己的前缀和 `dualSignAccounts`，不要手改批次、代领待办或跨泳道复核。`serial:true`、全局参数、共享字典、在途冻结等用例等其他泳道排空后独占。原生段和需要人工下发的操作组按任务返回的单一断点续接。
+
+指定自审账号的授权不会随泳道转给其他起草人。工作流仍按实际待办、节点与完整账号核对。`progressUrl` 显示各泳道步骤、活跃数和墙钟时间。`speedup = sumBranchMs / parallelMs` 表示分支时间与实际调度耗时之比，最终数值以报告为准。
+
+## 暂停一个标签，交给本人
+
+业务页面需要本人做选择或补充内容时，在操作组之间主动调用 `test_task({command:{action:"handoff",taskId,runId,role}})`。用当前执行段的真实编号和已绑定角色；独立专用批次没有 `taskId` 时两处均填 `runId`。先处理待核回执。认证和原生浏览器不走此入口。
+
+- 给本人 `progressUrl`，说明要处理的泳道、账号和事项。本人从「需要你操作」点「查看画面」→「接管操作」。本人也可主动点「Stop · 停止 AI」。先等在途动作结束，看到「由你操作」再输入。
+- `handoffs` 中 `reason:"user"` 表示本人打断，`"requested"` 表示 AI 请求交接。此时即使状态仍为 `RUNNING` 或 `NEEDS_BATCH`，也不要在该标签继续派发。关闭看板不代表交还；需本人重开、接管并点「完成，交还 AI」。其他独立泳道可继续。
+- 交还后，专用任务自动续跑，用 `get_test_progress` 查看进度。若清单操作组中途返回 `next:"await_user"`，交还后用 `test_task({command:{action:"next",taskId}})` 领取一次原组结果，再下发下一组。即使期间暂停并恢复过任务，也要先领取结果。核对原单和已执行步骤，不重发操作组，不把交还当作业务通过证据。
 
 ## 从任务返回值决定下一步
 
@@ -18,6 +36,12 @@
 - `NEEDS_NATIVE`：按 `nativeGuide` 和[宿主指引](browser.md)成组取证。若已有 `procedure`，沿用同角色、同一已核实页签。写入或交付事实时核对页面实际身份。`scope.dualSignAccounts` 是[业务留痕](operations.md)的第二签测试号池，不代替任务角色。续接先查原回执，仅完成同一操作中已知签次、未确认的空白留痕窗。双签沿用一个 checkpoint，不重复保存或发起。
 - `pause/resume/cancel` 使用 taskId。暂停等待安全边界，取消不撤销已提交业务。重复发起、提交、审批、编辑或打印不能作为恢复办法。
 - `FINISHED`：核对报告及缺口。修复有证据后更新问题为 FIXED，执行任务用 next 自动安排一次复测。确认前置已恢复时用 `{action:"retry",taskId,restored:["分支ID"]}`。未决写入、保留原单、挂起或禁止重试项不重跑。只读咨询不触发复测。
+
+## 增量复测与异常排查
+
+确认动作已重新发布并获准复测后，给已结束任务发 `test_task({command:{action:"retry",taskId,actionCodes:["M7eIkGdT","1wq5UJlC"]}})`。用交接里的完整动作编码，不与 `restored` 混传。复测范围包括直接受影响项、依赖它们的下游和此前可重试的异常项；其他通过项复用原证据。待核写入、挂起及禁止重试项仍保留。
+
+用 `get_test_failures({taskId})` 看异常分支，`list_test_issues({taskId})` 找关联问题，`get_test_report({taskId})` 取报告；独立快测改传 `runId`。看板「异常」与 `diagnostic` 给出脱敏摘要和文件位置。将必要的错误、动作和回执证据交给 `/gxp-lowcode-debug`。明确失败可提前停止；断网、硬超时、无回执都不能据此认定写入未发生。超时会释放租约，待核写入仍需按原单恢复。
 
 ## 一次下发同一角色的完整操作组
 

@@ -4,11 +4,15 @@
 
 Codex 和 Antigravity 清单在 `NEEDS_BATCH` 时按[操作组协议](acceptance.md)提交。复用专用窗口的登录状态；业务写入由服务逐次登记、留痕和核对。若出现 `next:"recover"`，仅查原回执，不能把同一操作改发给原生浏览器。
 
-用 `test_status({detail:true})` 看角色 `identity`、`hasCredential`、`policyBlocked` 及 `automation`。`allowedAccounts` 非空时只允许名单内账号，`excludedAccounts` 优先排除，均去除首尾空格、忽略大小写、核对完整 ID。本机 `drafter` 使用 `yuan1`，其余七个角色使用 `yuan2`，禁止 `yuan`。`hasCredential` 只表示本机登记可用，不代表当前已登录。`RESTART_REQUIRED` 时先核对旧任务及回执，不能用新版账号接管旧单。
+用 `test_status({detail:true})` 看角色 `identity`、`hasCredential`、`policyBlocked` 及 `automation`。`allowedAccounts` 非空时只允许名单内账号，`excludedAccounts` 优先排除，均去除首尾空格、忽略大小写、核对完整 ID。默认 `drafter` 使用 `yuan1`，其余角色使用 `yuan2`。并行任务按下发的泳道绑定，禁止 `yuan` 或跨泳道借号。`hasCredential` 只表示本机登记可用，不代表当前已登录。`RESTART_REQUIRED` 时先核对旧任务及回执，不能用新版账号接管旧单。
 
 由本人在项目终端用 `.\gxp-test.cmd set-account --identity yuan1` 和 `.\gxp-test.cmd set-account --identity yuan2` 分别登记，每个账号只输一次。需要清除旧绑定时，本人用 `.\gxp-test.cmd remove-account --identity yuan` 按实际登记账号清理，或用 `--role` 精确指定角色。凭据不进 MCP、对话和报告。
 
-`dedicated`、`assisted`、快测和试填自动拉起专用窗口并核对身份。只有新开干净窗口、存在允许的本角色凭据且允许自动登录时，才会清退本站被禁旧登录态并改登。复用窗口不强清；明确回到登录页、没有草稿或弹窗时，凭据可用则重登一次。`autoLogin:false` 只复用已有合规登录或交本人。遇验证码、OTP、MFA 或其他身份挑战停在原窗口，不重试或重放业务操作。
+`dedicated`、`assisted`、快测和试填默认在后台共用一个无头 Chrome 进程。绑定身份的登录态由服务独立保存、恢复，不要读取、复制或传递 `storageState` 文件。同一 `identity`（去首尾空格、忽略大小写）共用一个上下文；`@login` 回退到角色的 `account`。优先读取本角色绑定；没有独立绑定时可复用同环境、站点和测试身份的合规凭据。切角色仍检查草稿、待核写入及弹窗，清理悬停状态，不重复登录。
+
+仅新开的干净会话在允许自动登录且凭据可用时可清退本站被禁旧账号。检测到异地登录或登录过期时，无草稿、弹窗、待核写入或身份挑战才可重登一次并恢复已核实的导航，不重做保存、发起或审批。
+
+缺凭据或出现验证码、OTP、MFA 时，关闭无待办内容的临时无头登录页。本人需操作时用 `open_test_browser({role:"drafter",headless:false,autoLogin:false})`（替换为实际角色）或 `.\gxp-test.cmd login --role drafter --no-headless --manual`。`autoLogin:false` 只禁用自动填写，不负责显示窗口。已有草稿或待核回执时保留原现场，不强关、不切身份。
 
 把本轮设置写在计划或当前线台账开头。下面是**示例**，不是全局偏好，也不是 MCP 参数：
 
@@ -33,7 +37,7 @@ Codex 和 Antigravity 清单在 `NEEDS_BATCH` 时按[操作组协议](acceptance
 **按签名槽选择账号**。在当前可见弹窗中，按页面顺序配对账号和留痕框。业务在 iframe 时也检查父页。识别完整 ID，包括只读文字、禁用和可编辑账号框，不从姓名推断。双签只改变第二槽的测试账号，不切换登录会话、角色或审批人。
 
 - **首签**用当前角色实际登录的账号，空白可编辑时补入。首签已填的账号必须精确一致。
-- **第二签**从策略过滤后的 `scope.dualSignAccounts` 中排除当前登录号。本机仅 `yuan1 → yuan2`、`yuan2 → yuan1`；锁定时必须是允许的另一账号，可编辑时填入该账号。确认前回读两账号，必须不同。无候选、同号或锁定池外时停止。
+- **第二签**从策略过滤后的 `scope.dualSignAccounts` 中排除当前登录号。例如 W1 仅 `yuan1 ↔ yuan2`、W2 仅 `yuan3 ↔ yuan4`；锁定时必须是允许的另一账号，可编辑时填入该账号。确认前回读两账号，必须不同。无候选、同号或锁定池外时停止。
 - **同窗双签**先处理两个槽，再确认一次。**连签**先完成单槽首窗，等其关闭；同一操作在约 500 ms 内出现的第二窗按第二签处理，不重做首签。原单回执先到则直接核实。总计最多两槽；出现第三槽、第三窗或多个无法区分的弹窗，保留现场核对。
 
 **键入和确认**。常驻 Playwright 自动处理，不另发输入。原生模式下每槽点空框，Codex IAB 用 `await input.click(); await input.pressSequentially("1")`，Antigravity 用原生 browser 点击后按一次数字键 `1`。不粘贴，不用 `fill()` 或 JS 给留痕框赋值。只核对各框从空变成非空，不比遮罩长度，不记录输入内容。每窗仅点一次「确定」或「确认」，不要再按回车。手动样板已由本人指定 `--audit-prompt` 时仅覆盖本批首签。

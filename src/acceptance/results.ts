@@ -8,7 +8,7 @@ import type { Ledger } from '../importer/acceptance.js';
 import { writeLedger } from '../reports/ledger.js';
 import type { Store } from '../storage/index.js';
 import type { IssueLog } from '../storage/issues.js';
-import { conclusion, taskDir, type TaskState, type Current, type Row, type Attempt } from './state.js';
+import { conclusion, currentAttempt, taskDir, type TaskState, type Current, type Row, type Attempt } from './state.js';
 import type { Assignment, Source } from './planner.js';
 
 export type Outcome = {status:Verdict;message:string;file?:string;issueId?:string;reused?:string;pending?:string;
@@ -77,7 +77,7 @@ export function saveEvidence(t:TaskState,c:Current,job:Assignment,outcome:Outcom
     actions:job.branch.actions,rules:job.branch.rules,assertions:job.assertions,
     itemIds:job.itemIds,aliasAssertions:job.aliasAssertions,byItem:outcome.byItem,
     published:c.pins,receipts:c.receipts,pending:c.pending,checks:c.checks,device:c.deviceResults,
-    procedure:job.branch.procedure,observedAs:c.context,
+    procedure:job.branch.procedure,observedAs:c.context,diagnostic:currentAttempt(t,c)?.diagnostic,
     facts,outcome:outcome.status,summary:outcome.message
   },null,2));
   return file;
@@ -85,7 +85,7 @@ export function saveEvidence(t:TaskState,c:Current,job:Assignment,outcome:Outcom
 
 export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:Current,data:Source,outcome:Outcome){
   const row=t.rows.find(r=>r.id===c.id)!;
-  const attempt=row.attempts.at(-1)!;
+  const attempt=currentAttempt(t,c)!;
   const result=outcome.file??saveEvidence(t,c,job,outcome);
   if(!outcome.reused&&c.context&&c.pins){
     const verified=outcome.status==='PASSED'&&!outcome.pending;
@@ -117,6 +117,7 @@ export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:
     }
   }
   if(outcome.issueId)row.issueId=outcome.issueId;
+  if(outcome.issueId&&attempt.diagnostic)issues.attachDiagnostic(outcome.issueId,attempt.diagnostic);
   Object.assign(attempt,{outcome:outcome.status,ended:at,summary:message,evidence:result,issueId:outcome.issueId,
     reused:outcome.reused,pending:outcome.pending,byItem:outcome.byItem});
   if(row.status==='PASSED'&&row.issueId&&!outcome.reused){

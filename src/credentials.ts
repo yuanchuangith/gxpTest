@@ -45,12 +45,33 @@ function target(environment:string, browser:Scope, role:string) {
 
 type Selection = {role?:string;roles?:string;identity?:string};
 
+// Keep every existing role/vault target. A lane-only identity can be registered
+// without inventing a business role or storing its username in the index.
+function credentialScope(scope:CredentialScope):CredentialScope{
+  const lanes=scope.automation?.parallel?.lanes;
+  if(!lanes?.length)return scope;
+  const roles={...scope.browser.roles};
+  const assigned=new Set(Object.values(roles).map(r=>accountKey(r.identity)));
+  for(const lane of lanes){
+    for(const [i,identity] of lane.dualSignAccounts.entries()){
+      const id=accountKey(identity);
+      if(assigned.has(id))continue;
+      const position=id===accountKey(lane.drafter)?'drafter':id===accountKey(lane.reviewer)?'reviewer':'signer'+i;
+      const name='lane.'+lane.id+'.'+position;
+      if(Object.hasOwn(roles,name))throw new Blocked('并行凭据与原角色名称冲突：'+name);
+      roles[name]={identity,account:name};
+      assigned.add(id);
+    }
+  }
+  return {...scope,browser:{baseUrl:scope.browser.baseUrl,roles}};
+}
+
 /** Resolve a single account group before the terminal asks for any secret. */
 export function registrationRoles(config:Settings,selection:Selection) {
   const {role,roles,identity}=selection;
   if([role,roles,identity].filter(arg=>arg!==undefined).length>1)
     throw new Blocked('--role、--roles、--identity 只能指定一个');
-  const configured=config.browser.roles;
+  const configured=identity===undefined?config.browser.roles:credentialScope(config).browser.roles;
   let names:string[];
   if(identity!==undefined){
     const id=accountKey(identity);
@@ -122,12 +143,13 @@ export function saveAccount(config:Settings,selection:string|Selection,username:
   if(!value.success)throw new Blocked('用户名或密码为空或过长');
   const opts=typeof selection==='string'?{role:selection}:selection;
   const roles=registrationRoles(config,opts);
+  const scope=credentialScope(config);
   assertAccountAllowed(config.automation,value.data.username,'待登记的');
-  checkBinding(config,roles[0],value.data.username,opts.identity!==undefined||opts.roles!==undefined);
+  checkBinding(scope,roles[0],value.data.username,opts.identity!==undefined||opts.roles!==undefined);
   const after=JSON.stringify(value.data);
   return editAccounts(file,(cfg,changes)=>{
     for(const role of roles){
-      const vault=target(config.environment,config.browser,role);
+      const vault=target(config.environment,scope.browser,role);
       const entry=new Entry(vault,role);
       changes.push({entry,before:entry.getPassword(),after});
       cfg.roles[role]={vault};
@@ -144,13 +166,16 @@ export function removeAccount(config:Settings,{role,identity}:Pick<Selection,'ro
   if(name!==undefined&&!Object.hasOwn(config.browser.roles,name))throw new Blocked('未配置该测试角色');
   if(id===''||id==='@login')throw new Blocked('请指定完整的测试账号 ID');
   if(!existsSync(file))return [];
+  const {browser}=credentialScope(config);
+  const laneOnly=Object.keys(browser.roles).find(r=>!Object.hasOwn(config.browser.roles,r)&&
+    accountKey(browser.roles[r].identity)===id);
   return editAccounts(file,(cfg,changes)=>{
     const removed:string[]=[];
-    for(const key of name===undefined?Object.keys(config.browser.roles):[name]){
+    for(const key of name!==undefined?[name]:laneOnly?[laneOnly]:Object.keys(config.browser.roles)){
       if(!Object.hasOwn(cfg.roles,key))continue;
       const binding=cfg.roles[key];
       if('vault' in binding){
-        if(binding.vault!==target(config.environment,config.browser,key)){
+        if(binding.vault!==target(config.environment,browser,key)){
           if(name!==undefined)throw new Blocked('凭据不属于当前环境、站点或账号目录，未清理');
           continue;
         }
@@ -230,8 +255,20 @@ export function resolveRoleCredential(role: string, file = getCredentialsPath(),
   if(scope)checkRole(scope,role);
   const cfg = loadCredentials(file,role,scope);
   if (!cfg) return undefined;
+  // Pooling changes only the browser directory. Each vault reference is still
+  // bound to the original environment, site, logical role and account directory.
+  const assigned=role;
+  if(!Object.hasOwn(cfg.roles,role)){
+    const binding=scope?.browser.roles[role];
+    if(!binding||!scope)return;
+    const id=accountKey(binding.identity);
+    if(!id||id==='@login')return;
+    const peer=Object.keys(scope.browser.roles).find(name=>
+      Object.hasOwn(cfg.roles,name)&&accountKey(scope.browser.roles[name].identity)===id);
+    if(!peer)return;
+    role=peer;
+  }
   const entry = cfg.roles[role];
-  if (!entry || !Object.hasOwn(cfg.roles,role)) return undefined;
   let credential:z.infer<typeof fileCredential>;
   if ('vault' in entry) {
     if (!scope?.environment || entry.vault !== target(scope.environment,scope.browser,role)) {
@@ -250,12 +287,31 @@ export function resolveRoleCredential(role: string, file = getCredentialsPath(),
   } else credential=entry;
   const {username,passwordEnv}=credential;
   if(!username.trim()||username==='YOUR_TEST_USERNAME')return;
+  if(scope&&role!==assigned){
+    assertAccountAllowed(scope.automation,username,'共享凭据');
+    checkBinding(scope,assigned,username,true);
+  }
   const password = credential.password ?? (passwordEnv ? process.env[passwordEnv] : undefined);
   if (!password) {
     throw new Blocked('本机凭据缺少有效密码，请本人重新登记该角色');
   }
   if(!password.trim()||password==='YOUR_TEST_PASSWORD')return;
   return {username,password,selectors:cfg.login};
+}
+
+/** Look up only the original, site-bound role for this exact lane identity. */
+export function resolveLaneCredential(role:string,identity:string,root:CredentialScope,file=getCredentialsPath()){
+  const id=accountKey(identity);
+  if(!id||id==='@login'||id==='yuan')throw new AccountPolicyBlocked('泳道必须绑定允许的独立测试账号');
+  assertAccountAllowed(root.automation,id,'并行泳道');
+  const scope=credentialScope(root);
+  const {roles}=scope.browser;
+  const matches=(name:string)=>Object.hasOwn(roles,name)&&accountKey(roles[name].identity)===id;
+  const original=matches(role)?role:Object.keys(roles).find(matches);
+  if(!original)return;
+  const saved=resolveRoleCredential(original,file,scope);
+  if(saved)checkBinding(scope,original,saved.username,true);
+  return saved;
 }
 
 /** Check the configured identity and the saved credential with a single vault read. */

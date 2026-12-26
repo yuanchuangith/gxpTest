@@ -84,6 +84,21 @@ function preflight(config:Settings,gaps:Set<string>,roles:Set<string>,adaptive:b
 
 type Request={suite:string;action?:string;host?:Host;executionMode?:Execution;parameters?:Scenario;adaptive?:boolean};
 export async function prepare(config:Settings,input:Request,data?:ImportSet,rerun?:string[],fragments?:TestCase[]):Promise<Plan>{
+  return compile(config,input,data,rerun,fragments);
+}
+
+// Only an explicitly authorised, packaged upstream recipe can run without a
+// Write import. Discovered actions and user-supplied fragments cannot opt in.
+export async function prepareSeed(config:Settings,host:Host,nodeId:string,caseId:string):Promise<Plan>{
+  if(nodeId!=='dms.doc_change_new'||caseId!=='T01')
+    throw new Blocked('未登记可自动执行的造数路径：'+nodeId);
+  const plan=await compile(config,{suite:'dms-full',host,executionMode:'dedicated'},undefined,[caseId],undefined,'T01');
+  if(plan.cases.length!==1||plan.cases[0].id!==caseId||!plan.writes.length)
+    throw new Blocked('造数用例或其依赖已变化：'+caseId);
+  return plan;
+}
+
+async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:string[],fragments?:TestCase[],recipe?:'T01'):Promise<Plan>{
   if(fragments && (input.suite!=='acceptance'||!data?.ledger||input.parameters||input.action))
     throw new Blocked('清单分支需要指定的交接及验收规则');
   let cases=(fragments??await buildCases({...input,imports:data?.rows??[]})).map(c=>caseSchema.parse(c));
@@ -139,6 +154,8 @@ export async function prepare(config:Settings,input:Request,data?:ImportSet,reru
         if(dedicated)steps.push(...check.workflow(s));
         writes.add(s.flow+':'+(s.returnAt?'return':'approve'));
       }else{
+        if(s.handoff&&(!dedicated||s.action!=='wait'||s.write))
+          throw new Blocked('人工交接只用于专用浏览器的非写入等待步骤');
         if((s.action==='assertChoices')!==!!s.choices ||
           (s.choices&&new Set(s.choices.map(o=>o.value)).size!==s.choices.length))
           throw new Blocked('选项核对需要按显示顺序列出唯一原码及名称');
@@ -162,7 +179,7 @@ export async function prepare(config:Settings,input:Request,data?:ImportSet,reru
   const needed=neededVars(requirements);
   for(const v of needed)if(!config.vars[v]?.trim())gaps.add('缺少测试参数：'+v);
   if(!adaptive&&writes.size&&!config.recipients.some(v=>v.trim()))gaps.add('未声明测试通知、分发和培训对象');
-  if(isPluginHost(host)&&dedicated&&writes.size&&!data)gaps.add('专用写入需指定本轮 Write 交接');
+  if(isPluginHost(host)&&dedicated&&writes.size&&!data&&!recipe)gaps.add('专用写入需指定本轮 Write 交接');
   if(config.look.projectId==='@configure'||config.look.appId==='@configure')gaps.add('未绑定 Look 测试项目');
   const relevant=(data?.rows??[]).filter(i=>actions.has(i.action));
   const targets:unknown[]=[];

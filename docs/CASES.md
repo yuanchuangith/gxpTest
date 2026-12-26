@@ -6,13 +6,33 @@
 
 | 套件 | 执行内容 | 最终证据 |
 |---|---|---|
-| smoke | S01 文件新增、S02 文件修订；只打开和检查控件 | 已登录页面的可见性，不证明业务提交 |
+| 不带目标的 smoke | S01 文件新增、S02 文件修订；只打开和检查控件 | 已登录页面的可见性，不证明业务提交 |
+| 定向 smoke（action 或 page） | 按业务地图核对上游数据、入口与页面请求；默认不造数 | 目标控件、请求与 Look 核验；显式指定动作还需命中该动作请求 |
 | regression | T01–T08，从变更到新增草稿 | 主 N；同类型的甲 Y、乙 N；核对重开与数据库 |
 | dms-full | T01–T16，T10 预览先于 T09 发起，含一次修订退回 | 两次变更、一次新增、一次修订、正式版本与旧版不变 |
 | [dms-reissue](PILOTS.md) | TC-029 混选、TC-034 显式零份，按参数单独选一张 | 逐单位保存及落账、纸质任务、份数 |
 | [rms-record-apply](PILOTS.md) | 三态组合，逐行保存，发起和自审 | 正文副本、两个页数字段、打印设置、归属 |
 
-按动作筛选仍保留前置及其写入。例如 `gxp-test plan --suite dms-full --action UnhVyDLx` 会先创建变更，保留新增审批和生效核对。没有对应页面路径时阻断。审批中断恢复 T17、错账号/跨批次隔离 T18 由执行器和专门的中断测试验证，普通的顺畅业务流不代表这两项通过。
+固定回归套件按动作筛选仍保留前置及其写入。例如 `gxp-test plan --suite dms-full --action UnhVyDLx` 会先创建变更，保留新增审批和生效核对。没有对应页面路径时阻断。审批中断恢复 T17、错账号/跨批次隔离 T18 由执行器和专门的中断测试验证，普通的顺畅业务流不代表这两项通过。
+
+## 按需造数
+
+只查文件新增入口时，先用 `build_test_plan({suite:"smoke",page:"newdocument"})`。执行器优先通过 Look 在本机构复用可用的变更明细。缺数据时，默认不为快测建单。`query_business_map` 能查看[文件](../modules/dms/business-map.json)和[记录](../modules/rms/business-map.json)的依赖；`resolve_prerequisites` 给出的 `AUTO_SEED` 是备样建议，不表示已执行。
+
+**仅在明确授权创建和审批测试变更后**，按入口选择一种方式：
+
+- Codex / Antigravity：`build_test_plan({suite:"smoke",page:"newdocument",autoSeed:true})`。核对 `writes`、`gaps` 和 `smoke.seedPlan` 后再用 `test_task` 启动。若为 `NEEDS_BATCH`，按[任务协议](../skills/gxp-test/references/acceptance.md)下发一次 `runPlan`。[规划清单](ACCEPTANCE.md#看清还缺规则操作还是现场条件)时也可指定同一选项。
+- CLI：用 `$plan = .\gxp-test.cmd plan --suite smoke --page newdocument --auto-seed --detail | ConvertFrom-Json` 替换[手动批次](../README.md#从计划到报告)第 1 步中的规划命令，继续登记，并由本人在终端核准完整批次号。不能在已有 `planId` 上追加 `--auto-seed`。
+
+规划阶段不创建数据。通用造数仅支持 `dms.doc_change_new`：确实缺少可用明细时，执行已标定的 T01 新建、保存、发起并审批新增类型的文件变更。T01 不提交下游新增单，也不代建 RMS 样本。
+
+造数仅限隔离环境中获准测试账号的无头会话（默认 `yuan1`、`yuan2`）；原生段不切换执行器。先核对机构记录等级、手工编号策略、文件类型、接收范围和 `workflow.change`，按[审批规则](WORKFLOW.md)处理节点。业务电子签名每槽键入 `1`，双签只在本泳道获准的不同测试号之间互选。
+
+只有 Look 按本机构和本批明细主键唯一回读并核对编号后，才向下游导出 `changeNewDetailId`、`newFileCode` 及兼容键 `changeNewFileCode`。
+
+开启[并行](../AI-SETUP.md#按需开启并行)时，同一清单中就绪分支的共同前置先集中核对。只复用同站点、同项目与应用、同机构、同节点和同查询条件下已核实的导出值；涉及个人数据还须身份一致。已指定主键时必须唯一匹配该主键，不因复用改选其他原单。分支各自保留变量和写入回执。
+
+查看执行结果的 `seed`：`reused` 为复用节点，`created` 为已造且已核验的节点，`auditCount` 为留痕槽数，`timings` 记录查找、造数和复核毫秒数。缺管理员配置或核验失败时按 `blocked.nodeId` 和原因排查。每个上游节点在同一批次或任务中最多尝试一次，有待核写入先查[原回执](WORKFLOW.md#如何判断能否继续)。
 
 ## Write 交接
 

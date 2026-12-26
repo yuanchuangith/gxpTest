@@ -17,4 +17,6 @@ export interface Branch {
   hold?: string;
   original?: string;
   noRetry?: boolean;
+  serial?: boolean;
+  dualSign?: boolean;
 }

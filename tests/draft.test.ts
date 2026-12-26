@@ -46,7 +46,7 @@ if(location.pathname==='/modal'){
 }
 </script>`;
 
-test('宿主试填直接拉起专用登录，缺凭据保留窗口，登记后复用登录并仅预填',async()=>{
+test('宿主试填自动无头登录，缺凭据安全退出，登记后仅预填',async()=>{
   const tmp=await mkdtemp(join(tmpdir(),'gxp-draft-login-'));
   const credentials=join(tmp,'credentials.local.json');
   const server=createServer((_,res)=>res.end(html.replace('<div id="user">起草员</div>',`
@@ -70,8 +70,8 @@ test('宿主试填直接拉起专用登录，缺凭据保留窗口，登记后�
     const service=new Service();
     try{
       const draft=()=>service.handle({op:'draft',host:'codex'});
-      await expect(draft()).rejects.toThrow('本人');
-      expect(service.driver.ready('drafter')).toMatchObject({open:true,pinned:false});
+      await expect(draft()).rejects.toThrow('headless:false');
+      expect(service.driver.ready('drafter')).toMatchObject({open:false,pinned:false});
       await writeFile(credentials,JSON.stringify({roles:{drafter:{username:'yuan1',password:randomUUID()}}}));
       expect(await draft()).toMatchObject({status:'UNSAVED',fields:['changeTitle','changeFileName','changeEnglishName','changeContent']});
       await service.driver.execute('drafter',{action:'assertText',component:'state',value:'未保存'});

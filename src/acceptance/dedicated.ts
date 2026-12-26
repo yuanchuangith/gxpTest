@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import path from 'node:path';
 import { Blocked, type UiStep } from '../types.js';
 import { allowsSelfReview, type Settings } from '../config.js';
 import type { BrowserDriver } from '../browser/index.js';
+import type { TabControl } from '../browser/control.js';
+import type { AccountLeasePool } from '../browser/pool.js';
 import { ensureSession } from '../browser/login.js';
 import { auditRoles } from '../adapters/business.js';
 import { isPluginHost } from '../plans/scenario.js';
@@ -11,34 +14,82 @@ import type { IssueLog } from '../storage/issues.js';
 import { createBatch } from '../engine/batch.js';
 import { assign, type Batch, type Driver, type Identity } from '../engine/model.js';
 import { runBatch } from '../engine/runner.js';
+import { ensurePrerequisites, seedTarget, type SeedContext } from '../engine/seeder.js';
+import { canReview, type SharedSamples } from './scheduler.js';
 import { folder, report } from '../reports/index.js';
 import { component, Learning, type Discovery, type LearningScope } from '../map/learning.js';
 import type { BusinessMapEngine } from '../map/resolver.js';
 import { publications, sameSession } from './native.js';
-import { reusable, type Outcome } from './results.js';
+import { attemptDir, reusable, type Outcome } from './results.js';
 import type { Assignment, Source } from './planner.js';
-import type { Current, TaskState } from './state.js';
+import { bindRole, currentAttempt, seedCheckpoint, type Current, type TaskState } from './state.js';
 import { adaptivePlan, availableChoice, navigation } from './calibration.js';
 import { changeWrite, recordSwitch } from './change-proof.js';
 
 export type Runtime = {
   config:Settings; store:Store; issues:IssueLog;
   browser:()=>BrowserDriver; look:()=>Promise<LookClient>; maps?:BusinessMapEngine;
+  leases?:AccountLeasePool; samples?:SharedSamples; signal?:AbortSignal; control?:TabControl;
 };
 export function learningScope(config:Settings,t:TaskState,c:Current,mode:string,role:string):LearningScope {
   return {environment:t.environment,origin:new URL(config.browser.baseUrl).origin,
     projectId:config.look.projectId,appId:config.look.appId,orgId:c.context!.orgId,
-    role,host:t.host,mode,branchId:c.id,runId:c.runId,publications:c.pins!,
+    role,identity:(c.identities??t.identities)[role]?.identity,host:t.host,mode,branchId:c.id,runId:c.runId,publications:c.pins!,
     receipts:c.receipts.filter(r=>r.control&&r.role===role).map(r=>({control:r.control!,objectId:r.objectId}))};
 }
 
+/** One preparation per branch, after account, publication and reuse checks.
+ * The parent task owns the write journal across attempts and restarts. */
+export async function prepareBranch(runtime:Runtime,t:TaskState,c:Current,job:Assignment,
+                                    look:LookClient,persist:()=>void){
+  const target=job.seedTarget;
+  if(!target||c.seedValues)return;
+  const attempt=currentAttempt(t,c)!;
+  if(attempt.seedPending||c.pending||c.receipts.length)throw new Blocked('已有业务回执，不能重新备样');
+  if(attempt.seed?.blocked)throw new Blocked('前置 '+attempt.seed.blocked.nodeId+'：'+attempt.seed.blocked.reason);
+  const {maps,config,store}=runtime;
+  const ctx=c.context;
+  if(!ctx||!maps||ctx.role!==job.branch.role||!isPluginHost(t.host)||
+     (job.mode!=='dedicated'&&job.mode!=='assisted')||target.autoSeed&&!t.autoSeed)
+    throw new Blocked('备样需要本分支绑定的专用角色与原计划授权');
+  if(!isDeepStrictEqual(target,seedTarget(maps,target.module,target.targetNodeId,target.autoSeed)))
+    throw new Blocked('前置数据或备样操作已变化，请重新规划');
+  sameSession(t,ctx,config,c);
+  look.setOrgId(ctx.orgId);
+  const seed:SeedContext={
+    target:c.sharedProof?{...target,autoSeed:false}:target,
+    maps,store,driver:runtime.browser(),look,host:t.host,runId:t.id,
+    dir:path.resolve(attemptDir(t,c.runId),'seed'),role:ctx.role,session:ctx,prefix:c.lane?.prefix,
+    config:{...config,look:{...config.look,orgId:ctx.orgId}},running:()=>t.status==='RUNNING'&&!runtime.signal?.aborted,
+    bind(role,identity){
+      runtime.signal?.throwIfAborted();
+      const bound={...identity,role,origin:ctx.origin,orgId:identity.orgId??ctx.orgId};
+      sameSession(t,bound,config,c);
+      bindRole(t,bound,c);
+    },
+    update(summary,pending){
+      runtime.signal?.throwIfAborted();
+      seedCheckpoint(t,summary,pending,c);persist();
+    }
+  };
+  const result=await (runtime.samples?.prepare(seed)??ensurePrerequisites(seed));
+  runtime.signal?.throwIfAborted();
+  if(c.sharedProof&&(result.summary.status!=='READY'||!isDeepStrictEqual(result.values,c.sharedProof)))
+    throw new Blocked('共享前置与已核实的业务键不一致，不能换样或在单账号泳道造数');
+  // A read-only probe can miss: keep the original sample path, never pass
+  // partial ancestor keys off as a verified target.
+  c.seedValues=result.summary.status==='READY'?result.values:{};
+  persist();
+}
+
 export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assignment,data:Source,
-                                save:(batch:Batch)=>void):Promise<Outcome|undefined>{
+                                save:(batch:Batch,critical?:boolean)=>void,persist:()=>void):Promise<Outcome|undefined>{
   const adaptive=job.mode==='assisted'&&c.planStarted&&isPluginHost(t.host);
   if(!job.plan||(!adaptive&&job.mode!=='dedicated')||job.plan.executionMode!=='dedicated'||job.plan.host!==t.host)
     throw new Blocked('仅当前宿主的专用计划可交给本机执行器');
   const {store,config,issues}=runtime;
   const driver=runtime.browser(), look=await runtime.look();
+  runtime.signal?.throwIfAborted();
   const previous=store.find<Batch>('run',c.runId);
   if(previous && (previous.task?.id!==t.id||previous.task.branchId!==c.id))throw new Blocked('批次不属于本任务');
   const sessions:Record<string,Identity>={};
@@ -47,15 +98,17 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     const actual=await ensureSession(driver,role,config.automation);
     const orgId=actual.orgId??await look.resolveOrgByName(actual.orgName);
     const ctx={origin:new URL(config.browser.baseUrl).origin,role,...actual,orgId};
-    sameSession(t,ctx,config);
-    t.identities[role]=ctx;
-    sessions[role]=actual;
     if(!previous)await driver.assertClean(role);
+    runtime.signal?.throwIfAborted();
+    sameSession(t,ctx,config,c);
+    bindRole(t,ctx,c);
+    sessions[role]=actual;
   };
   await connect(job.branch.role);
-  c.context=t.identities[job.branch.role];
+  c.context=(c.identities??t.identities)[job.branch.role];
   look.setOrgId(c.context.orgId);
   c.pins=await publications(look,job,data,c.pins);
+  runtime.signal?.throwIfAborted();
   if(!previous){
     const reused=reusable(store,t,job,c,data);
     if(reused)return reused;
@@ -74,12 +127,18 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
       plan=job.samplePlan;
     }
   }
+  if(adaptive&&job.seedInputs){
+    // Adaptive compilation re-checks all variables, including those supplied
+    // by the map and already accounted for in the approved plan.
+    const provided=new Set(job.seedInputs.map(name=>'缺少测试参数：'+name));
+    plan.gaps=plan.gaps.filter(g=>!provided.has(g));
+  }
   if(plan.gaps.length)throw new Blocked(plan.gaps.join('；'));
   for(const role of plan.roles)await connect(role);
-  if(adaptive&&job.branch.id==='B2.switch'&&Object.values(cfg.workflow.change.nodes)
+  if(!canReview(plan,cfg,sessions)||adaptive&&job.branch.id==='B2.switch'&&Object.values(cfg.workflow.change.nodes)
       .some(node=>node.roles.some(r=>sessions[r]?.identity===sessions.drafter.identity))&&
       !allowsSelfReview(cfg.automation,sessions.drafter.identity))
-    throw new Blocked('变更审批与申请账号相同，缺少本机构的自审授权');
+    throw new Blocked('审批与申请账号相同，缺少本机构的自审授权');
   if(previous && !isDeepStrictEqual(sessions,previous.sessions))throw new Blocked('恢复前的账号或机构与原批次不同');
   const learner=new Learning(store);
   const components=cfg.browser.components;
@@ -87,10 +146,23 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
   if(previous && !isDeepStrictEqual(cfg,previous.config))throw new Blocked('原批次标定已变化，不能原地继续');
   if(['loginAccount','a4SourceDetailId','newFileCode','a4DraftState'].some(name=>cfg.vars[name]))
     throw new Blocked('不能预置任务执行器绑定的业务键');
-  if(source)store.put('claimed-source',source,c.runId);
-  const batch=previous??createBatch(plan,cfg,sessions,c.pins,{id:t.id,branchId:c.id},c.runId);
+  runtime.signal?.throwIfAborted();
+  if(source){
+    const owner=store.find<string>('claimed-source',source);
+    if(owner&&owner!==c.runId)throw new Blocked('该待执行明细已由其他批次认领，先核查原草稿');
+    store.put('claimed-source',source,c.runId);
+  }
+  const batch=previous??createBatch(plan,cfg,sessions,c.pins,{id:t.id,branchId:c.id},c.runId,c.lane?.prefix);
+  if(c.lane){batch.lane=c.lane.id;batch.prefix=c.lane.prefix}
   assign(batch.vars,'loginAccount',c.context.identity);
   if(source)assign(batch.vars,'a4SourceDetailId',source);
+  if(!previous&&job.seedTarget){
+    await prepareBranch(runtime,t,c,job,look,persist);
+    for(const [key,value] of Object.entries(c.seedValues!))assign(batch.vars,key,value);
+    const missing=job.seedInputs?.filter(name=>!c.seedValues![name])??[];
+    if(missing.length)throw new Blocked('前置未提供测试参数：'+missing.join('、'));
+    if(c.preparing)return;
+  }
   if(!['FINISHED','STOPPED'].includes(batch.status)){
     if(batch.pending&&!batch.pending.taskId)throw new Blocked('已有待核写入：'+batch.pending.label+'，禁止重放');
     if(t.status!=='RUNNING')return;
@@ -122,9 +194,13 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     }
     const view=(role:string)=>views.get(role)??standard;
     const browser:Driver={
+      waitForHandback:driver.waitForHandback?.bind(driver),
+      abortLane:()=>driver.abortLane(),
+      requestHuman:role=>driver.requestHuman(role),
+      diagnosticPage:(role,file)=>driver.diagnosticPage(role,file),
       session:(role,fresh)=>view(role).session(role,fresh),
       screenshot:(role,file)=>view(role).screenshot(role,file),
-      readTasks:(role,key)=>paths.get(role)?.read(key)??view(role).readTasks(role,key),
+      readTasks:(role,key,search)=>paths.get(role)?.read(key,search)??view(role).readTasks(role,key,search),
       executeBatch:async(role,steps,options)=>{
         if(adaptive)count('batchSteps',steps.length);
         const result=await view(role).executeBatch(role,steps,options);
@@ -176,7 +252,8 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
       if(found.length)discovered.set(role,[...discovered.get(role)??[],...found]);
     };
     save(batch);
-    await runBatch(batch,browser,look,()=>save(batch),folder(batch),learn);
+    await runBatch(batch,browser,look,critical=>save(batch,critical),folder(batch),learn,()=>!runtime.signal?.aborted);
+    runtime.signal?.throwIfAborted();
     if(batch.results.length===plan.cases.length&&batch.results.every(r=>r.status==='PASSED')){
       if(change&&batch.switchStates?.length!==5)throw new Blocked('缺少 B2 五次实际开关读数');
       for(const path of paths.values())path.save();
@@ -197,6 +274,7 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     }
   }
   if(batch.status==='PAUSED')return;
+  runtime.signal?.throwIfAborted();
   issues.recordBatch(batch);
   save(batch);
   const result=report(batch);

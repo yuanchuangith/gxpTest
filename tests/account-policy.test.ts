@@ -21,9 +21,19 @@ it('账号策略忽略首尾空格和大小写，精确匹配且排除优先，�
   expect(()=>assertAccountAllowed(policy,'Yuan')).toThrow('仅允许使用：yuan1、yuan2');
 });
 
-it('未设名单时保留原站点行为；只设排除名单仍严格限制该账号',()=>{
+it('旧配置未设名单或误放行时仍拒绝完整账号 yuan，不按前缀排除',()=>{
+  for(const policy of [undefined,{}, {allowedAccounts:['yuan','yuan1','xyuan']}]) {
+    expect(isAccountAllowed(policy,' YuAn ')).toBe(false);
+    expect(()=>assertAccountAllowed(policy,'yuan')).toThrow(AccountPolicyBlocked);
+    expect(allowsSelfReview(policy,'YUAN')).toBe(false);
+    expect(filterAllowedAccounts(policy,['Yuan','yuan1','xyuan'])).toEqual(['yuan1','xyuan']);
+  }
+});
+
+it('未设名单时保留其他站点账号；只设排除名单仍严格限制该账号',()=>{
   expect(isAccountAllowed(undefined,'other')).toBe(true);
-  const policy={allowedAccounts:[],excludedAccounts:[' Yuan ']};
+  const policy={allowedAccounts:[],excludedAccounts:[' Yuan ',' Other2 ']};
   expect(filterAllowedAccounts(policy,['yuan','yuan1','other'])).toEqual(['yuan1','other']);
   expect(isAccountAllowed(policy,'YUAN')).toBe(false);
+  expect(isAccountAllowed(policy,'other2')).toBe(false);
 });

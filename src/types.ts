@@ -12,6 +12,7 @@ export const uiSchema = z.object({
     'assertOptions','assertChoices','assertMessage','assertReadOnly','assertRequired','wait',
     'selectMember','selectDepartment','pickRecord','editRow','assertRow']),
   component:key, value:z.string().optional(), saveAs:key.optional(), guards:z.array(guardSchema).optional(),
+  handoff:z.literal(true).optional(),
   choices:z.array(z.object({value:z.string(),label:z.string(),disabled:z.boolean().optional()}).strict()).min(1).optional(),
   version:z.string().optional(), receipt:z.enum(['objects','distribution','combination','detail','submitted']).optional(),
   rejection:z.object({
@@ -33,7 +34,7 @@ export type Step = z.infer<typeof stepSchema>;
 export const caseSchema = z.object({
   id:key,title:z.string().min(1),role:key,steps:z.array(stepSchema).min(1),
   actions:z.array(key),dependsOn:z.array(key).optional(),sources:z.array(z.string()).optional(),
-  requirementIds:z.array(z.string()).optional()
+  requirementIds:z.array(z.string()).optional(),serial:z.boolean().optional(),dualSign:z.boolean().optional()
 }).strict();
 export type TestCase = z.infer<typeof caseSchema>;
 export interface Imported {

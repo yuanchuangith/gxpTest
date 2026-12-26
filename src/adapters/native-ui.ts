@@ -4,7 +4,11 @@ export const defaultDualSignAccounts = ['yuan1','yuan2'] as const;
 
 export function pickCoSigner(currentAccountId:string,pool:readonly string[]=defaultDualSignAccounts) {
   const current=currentAccountId.trim().toLowerCase();
-  return pool.find(id=>id.trim().toLowerCase()!==current);
+  if(current==='yuan')return;
+  return pool.find(id=>{
+    const candidate=id.trim().toLowerCase();
+    return candidate!=='yuan'&&candidate!==current;
+  });
 }
 
 type AuditScope={accountId:string;pool:readonly string[];second?:boolean};
@@ -74,8 +78,10 @@ export function readAudit(panel:HTMLElement,scope:string|AuditScope,pool?:readon
   if(accounts.length>fields.length)return {state:'unmatched' as const};
   if(accounts.length<fields.length)return {state:'waiting' as const};
   const slots=[];
+  if(accountId.trim().toLowerCase()==='yuan')return {state:'unmatched' as const};
   for(const [i,field] of fields.entries()){
     const entry=accounts[i];
+    if(entry.account.trim().toLowerCase()==='yuan')return {state:'unmatched' as const};
     if(!entry.editable&&!entry.account)return {state:'waiting' as const};
     if(second||i===1){
       if(!entry.editable&&(entry.account.trim().toLowerCase()===accountId.trim().toLowerCase()||!pool?.includes(entry.account)))
@@ -101,10 +107,13 @@ type AuditOptions={
 export async function confirmAudit(panel:Locator,accountId:string,{
   value='1',pool=defaultDualSignAccounts,second=false,timeout=20000,preflight,verify,waitClosed,messages
 }:AuditOptions={}) {
+  // Native hosts can use this module without the daemon's account policy.
+  if(accountId.trim().toLowerCase()==='yuan')throw Error('当前账号已被策略排除');
   const checkState=(state:AuditState)=>{
     if(state.state==='authentication')throw Error('登录、验证码或 MFA 需要本人完成');
     if(state.state==='excess')throw Error('超出双签轮次，保留现场核对');
     if(state.state!=='matched'||state.buttons!==1)throw Error('完整测试账号、留痕框或确认按钮未唯一匹配');
+    if(state.slots.some(s=>s.account.trim().toLowerCase()==='yuan'))throw Error('留痕账号已被策略排除');
     return state;
   };
   const inspect=async()=>checkState(await panel.evaluate(readAudit,{accountId,pool,second}));

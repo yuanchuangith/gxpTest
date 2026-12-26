@@ -1,4 +1,5 @@
 import type { Progress } from './progress.js';
+import { snapshot, summaryScript, summaryStyles, viewer, viewerScript, viewerStyles } from './live-panel.js';
 
 const css = `
 :root{--ink:#162f37;--sub:#526b70;--line:#dfe8e7;--light:#eff5f4;--teal:#006f62;--tint:#e4f4ef;--bad:#b23537;--warn:#8b5609}
@@ -57,7 +58,7 @@ select{cursor:pointer}input{padding-left:35px;width:100%}input::placeholder{colo
 aside{display:flex;flex-direction:column;gap:16px;min-width:0}.now{background:#123f3d;color:#fff;border-color:#123f3d;overflow-wrap:anywhere}
 .now .caption{margin-bottom:16px}.now small,.now .tag,.now .meta{color:#b8dfd7}.now h2{font-size:19px;margin:4px 0 5px}.now .link{color:#aff3df}
 .now .pill{background:#f4fffc21;color:#ecfffa}.now p{font-size:14px}.now .next{padding-top:13px;margin-top:16px;border-top:1px solid #ffffff30}
-.now .next small{display:block;margin-bottom:2px}.now button{margin-top:13px}.now .track{height:5px;background:#ffffff2a;margin-top:12px}
+.now .next small{display:block;margin-bottom:2px}.now button{margin-top:13px}.now .next button{margin:0 0 4px}.now .track{height:5px;background:#ffffff2a;margin-top:12px}
 .side h2{margin:0 0 13px}.timeline{display:flex;flex-direction:column;gap:15px}
 .event{display:grid;grid-template-columns:11px auto;gap:11px;position:relative}.event .dot{margin-top:7px;z-index:1}
 .event:not(:last-child):before{content:"";position:absolute;top:19px;left:3.5px;bottom:-16px;width:1px;background:#dfe8e7}
@@ -94,14 +95,10 @@ aside{display:contents}.now{grid-row:1}.donut{width:74px;height:74px}.hole{width
 /** Live pages use the same projection as the saved report. Never embed profile,
  * session or unfiltered diagnostic fields in a local snapshot. */
 export function taskDashboard(saved?:Progress):string {
-  const initial=JSON.stringify(saved??null,(key,value)=>{
-    if (/^(?:identity|account|password|token|cookie|authorization|secret|credentials)$/i.test(key)) return undefined;
-    if (typeof value!=='string') return value;
-    return value.replace(/(?:\b(?:token|password|authorization|secret|cookie|identity|account)\b|密码|验证码|账号)\s*[:=：].*$/gim,'[已隐藏]');
-  }).replaceAll('<','\\u003c');
+  const initial=snapshot(saved);
   return String.raw`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>GXP 验收看板</title><style>${css}</style></head>
+<meta name="referrer" content="no-referrer"><title>GXP 验收看板</title><style>${css}${summaryStyles}${saved?'':viewerStyles}</style></head>
 <body><header><div class="wrap"><div class="brand">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h9M3 12h6M3 18h4M11 15l3 3 7-9"/></svg>GXP 验收看板</div>
 <div class="connection"><span id="updated"></span><i id="lamp" class="lamp"></i><span role="status" id="connection">正在连接</span></div></div></header>
@@ -109,9 +106,10 @@ export function taskDashboard(saved?:Progress):string {
 <div class="clock"><small id="timer">已用时间</small><b id="clock">00:00:00</b></div></div>
 <div id="alerts" aria-live="polite"></div>
 <div class="grid" id="top">
-<section class="panel summary"><div class="caption"><h2>本次分支</h2><span id="fraction"></span></div><div id="track" class="track"></div><div id="counts"></div></section>
+<section class="panel summary"><div class="caption"><h2>本次分支</h2><span id="fraction"></span></div><div id="track" class="track"></div><div id="counts"></div><div id="parallel" class="parallel" hidden></div></section>
 <section class="panel paper"><div class="caption"><h2>清单主项</h2><span id="baseline">含历史结论</span></div><div class="numbers">
 <div class="donut" id="ring"><div class="hole"><b id="itemCount">—</b><small>主项</small></div></div><div id="legend"></div></div></section></div>
+${saved?'':viewer}
 <div class="grid">
 <section class="panel"><nav class="tabs" role="tablist" aria-label="验收内容"></nav>
 <div class="filters" id="filters">
@@ -126,6 +124,8 @@ export function taskDashboard(saved?:Progress):string {
 </main><div id="toast" role="status" hidden></div>
 <script>
 'use strict';
+${summaryScript}
+${saved?'':viewerScript}
 let data=${initial}, tab='cases', openId='', itemFilter='', toast;
 const local=!!data;
 const $=id=>document.getElementById(id),uid=id=>document.querySelector('[data-key="'+CSS.escape(id)+'"]');
@@ -157,7 +157,11 @@ const metricUnits={detailRows:'申请明细',savedRows:'已保存',objectRows:'�
 const owners=r=>[...new Set(r.itemIds?.length?r.itemIds:[r.itemId||r.id])];
 const verdict=(r,id)=>r.byItem?.[id]??r.status;
 const problem=s=>['FAILED','BLOCKED','UNVERIFIED'].includes(s);
-const exceptional=r=>problem(r.status)||owners(r).some(id=>problem(verdict(r,id)));
+let issuesByCase=new Map();
+const diagnosis=r=>r.diagnostic||issuesByCase.get(r.id)?.diagnostic;
+const exceptional=r=>!!diagnosis(r)||problem(r.status)||owners(r).some(id=>problem(verdict(r,id)));
+const liveLane=r=>data.lanes?.find(l=>l.branchId===r.id);
+const laneLabel=r=>liveLane(r)?.id||r.lane;
 const hasBaseline=()=>data.checklist.items.length>0&&data.checklist.items.every(i=>ledger.includes(i.baseline));
 const historical=r=>hasBaseline()?r.baseline:r.status;
 const at=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false});
@@ -179,6 +183,7 @@ function empty(title,hint){
   const box=element('div','','empty');box.append(element('b',title),element('span',hint||'','meta'));return box;
 }
 function summary(){
+  parallelSummary(data,duration);
   const ledgerData=data.checklist, n=data.cases.length, done=n-(data.counts.PENDING||0);
   if(data.status==='PLANNED')$('fraction').replaceChildren('计划 ',element('b',n),' 个分支');
   else $('fraction').replaceChildren('已处理 ',element('b',done),' / '+n);
@@ -233,7 +238,7 @@ function sidebar(){
   cap.append(element('small',current?'当前分支':focus?'待处理分支':'任务状态'),element('span',status[data.status]||data.status,'pill'));
   box.append(cap);
   if(focus) {
-    box.append(element('div',focus.id+'  ·  '+(mode[focus.mode]||''),'tag'),element('h2',focus.title));
+    box.append(element('div',[laneLabel(focus),focus.id,mode[focus.mode]].filter(Boolean).join('  ·  '),'tag'),element('h2',focus.title));
     if(focus.total>0 && current) {
       const bar=element('div','','track'),seg=element('i');seg.style.width=Math.min(100,100*focus.step/focus.total)+'%';seg.style.background='#8fe0c9';bar.append(seg);
       box.append(element('small','步骤 '+focus.step+' / '+focus.total),bar);
@@ -241,8 +246,14 @@ function sidebar(){
     if(focus.reason)box.append(element('p',focus.reason));
   } else box.append(element('h2',data.phase));
   const hint=element('div','','next');
-  hint.append(element('small',current?'当前操作':'下一步'),element('p',next(focus)));box.append(hint);
+  hint.append(element('small',current?'当前操作':'下一步'),element('p',current&&liveLane(current)?.step||next(focus)));box.append(hint);
   if(focus)box.append(button('定位分支 →','link',()=>go(focus.id)));
+  for(const lane of data.lanes||[]){
+    if(lane.branchId===current?.id)continue;
+    const other=element('div','','next');
+    other.append(button([lane.id,lane.branchId].filter(Boolean).join(' · ')+' →','link tag',()=>go(lane.branchId)),element('p',lane.step));
+    box.append(other);
+  }
   const line=$('timeline');line.replaceChildren();
   for(const e of data.lines.slice(-5).reverse()){
     const event=element('div','','event'),body=element('div'),head=element('div','','caption');
@@ -314,7 +325,7 @@ function pathInfo(box,raw){
   box.append(actions);
 }
 function caseRow(r,item=false){
-  const active=!item&&data.current===r.id;
+  const active=!item&&(data.current===r.id||!!liveLane(r));
   const ids=owners(r);
   const focus=ids.filter(key=>itemFilter?key===itemFilter:key.startsWith($('line').value));
   const state=focus.length===1?verdict(r,focus[0]):r.status;
@@ -332,11 +343,12 @@ function caseRow(r,item=false){
     if(r.baseline)note.append(element('span','导入 '+r.baseline));
     note.append(element('span',rows.length+' 个分支 · 本次通过 '+rows.filter(row=>verdict(row,r.id)==='PASSED').length));
   } else {
+    if(laneLabel(r))note.append(element('span',laneLabel(r),'lane'));
     note.append(element('span',mode[r.mode]||r.mode||''));
     if(r.reused)note.append(element('span','复用证据'));
     if(r.attempts>1)note.append(element('span','第 '+r.attempts+' 次'));
     if(active&&r.total)note.append(element('span','步骤 '+r.step+' / '+r.total));
-    const issue=data.issues.find(i=>i.caseId===r.id);
+    const issue=issuesByCase.get(r.id);
     if(issue?.index)note.append(element('span',issue.index));
   }
   main.append(element('b',r.title),note);
@@ -356,6 +368,13 @@ function caseRow(r,item=false){
   if(expanded){
     const detail=element('div','','detail');
     if(r.reason)detail.append(element('p',r.reason));
+    const d=diagnosis(r);
+    if(d){
+      const card=element('div','','diagnosis');
+      card.append(element('b',(d.kind==='hang'?'卡死诊断':'错误诊断')+' · '+at(d.at)),element('p',d.summary));
+      pathInfo(card,d.path);
+      detail.append(card);
+    }
     const recipe=data.checklist.recipes?.[r.id];
     if(recipe){
       if(recipe.role!=='report')detail.append(element('p','执行角色：'+recipe.role));
@@ -371,6 +390,11 @@ function caseRow(r,item=false){
   return entry;
 }
 function perf(box){
+  const parallel=element('dl','','usage');
+  for(const [key,value] of parallelValues(data,duration)){
+    const cell=element('div');cell.append(element('dt',parallelLabels[key]),element('dd',value));parallel.append(cell);
+  }
+  if(parallel.childElementCount)box.append(parallel);
   const usage=element('dl','','usage');
   for(const [key,label] of Object.entries(modelUsage)){
     const cell=element('div'),v=data.metrics[key],known=Number.isFinite(v);
@@ -409,15 +433,16 @@ function renderList(){
   $('reset').hidden=!(q||line||state||itemFilter);put('reset',itemFilter?'清除 '+itemFilter:'清除');
   if(tab==='time'){perf(content);box.replaceChildren(content);return}
   const items=tab==='items';
-  const rows=items?data.checklist.items:data.cases;
+  const rows=items?data.checklist.items:tab==='issues'?[...data.cases].sort((a,b)=>
+    (diagnosis(b)?.at||'').localeCompare(diagnosis(a)?.at||'')):data.cases;
   const find=value=>clean(value).toLowerCase().includes(q);
   for(const r of rows){
     const members=owners(r).filter(id=>(!line||id.startsWith(line))&&(!itemFilter||id===itemFilter));
     if(!members.length||tab==='files'&&!r.evidence)continue;
     const results=items?[historical(r)]:(itemFilter||line)?members.map(id=>verdict(r,id)):[r.status];
-    if(tab==='issues'&&!(line?results.some(problem):exceptional(r))||state&&!results.includes(state))continue;
-    const issue=data.issues.find(i=>i.caseId===r.id);
-    if(q && ![r.id,r.title,r.reason,r.evidence,issue?.index,mode[r.mode],...members].some(find))continue;
+    if(tab==='issues'&&!(line?results.some(problem)||diagnosis(r):exceptional(r))||state&&!results.includes(state))continue;
+    const issue=issuesByCase.get(r.id);
+    if(q && ![r.id,r.title,r.reason,r.evidence,laneLabel(r),diagnosis(r)?.summary,diagnosis(r)?.path,issue?.index,mode[r.mode],...members].some(find))continue;
     content.append(caseRow(r,items));
   }
   if(tab==='files'&&!line){
@@ -439,6 +464,8 @@ function renderList(){
 }
 function render(){
   if(!data?.checklist)return;
+  issuesByCase=new Map(data.issues.map(i=>[i.caseId,i]));
+  ${saved?'':'updateViewer(data);'}
   put('title',data.title||'清单验收');document.title=clean(data.title||'清单验收')+' · GXP 验收';
   put('updated','更新于 '+at(data.updated));
   put('meta',({codex:'Codex',antigravity:'Antigravity',cli:'CLI'})[data.host]+'  ·  '+data.phase);
@@ -459,6 +486,7 @@ function listen(){
     link('连接中断，正在重连','warn');
   };
   stream.addEventListener('snapshot',event=>{data=JSON.parse(event.data);render()});
+  ${saved?'':"stream.addEventListener('handoffs',e=>{if(data){data.handoffs=JSON.parse(e.data);updateViewer(data)}});"}
   stream.addEventListener('delta',event=>{
     const delta=JSON.parse(event.data);
     if(!data || delta.seq<=data.seq)return;

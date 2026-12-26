@@ -36,6 +36,8 @@ $plan.jobs | Where-Object { $_.branch.itemId -eq 'A4' } | ConvertTo-Json -Depth 
 
 加 `--detail` 后，`traceability.byItem` 逐项列出引用规则、已绑定规则、动作版本、关联数量、严格匹配的场景和需求 ID，以及组合分支 ID。
 
+清单默认只复用业务地图中的前置数据，已有分支的专用备样流程不变。明确授权创建和审批测试变更后，Codex / Antigravity 在 `build_test_plan` 加 `autoSeed:true`。查看 `seedTargets` 中各分支的 `autoSeed` 和 `upstream`；仅已匹配到唯一业务节点、有写入范围的 `dedicated` 或 `assisted` 分支可按需造数。指定原单、已有样本链、只读分支和原生段不启用。CLI 清单不接受此开关。当前覆盖范围见[按需造数](CASES.md#按需造数)。
+
 ## 如何减少双端浏览器往返
 
 Codex 和 Antigravity 默认按分支调度。`modes.dedicated` 是常驻执行器自动推进的分支数；`assisted` 时按 `NEEDS_BATCH` 向本机 Playwright [下发一组操作](../skills/gxp-test/references/acceptance.md)。设备操作及 `previewer.html`、排版或未知页面等独立排查选 `native`，用 Codex IAB 或 Antigravity 内置 browser 取证。CLI 只调度专用路径。老任务按原模式续接，已有单据不跨浏览器。
@@ -50,11 +52,19 @@ Codex 和 Antigravity 默认按分支调度。`modes.dedicated` 是常驻执行�
 
 B2 的 `runPlan` 使用原 T01–T04。优先读 `vars.fileCodeStrategy/fileType/pageLevel`，缺项时核对已批准的补充选值、等级默认项或唯一选项映射，再与页面可选原码匹配。按 `workflow.change.nodes` 授权的流程核对实际待办；`approveResult` 和 `returnResult` 也可来自 `changeApprovalResult.options` 中唯一的同意和退回码。仅同意的流程不要求提供退回结果。任务监控、我的待办和表头顺序可现场识别，完成后才复用。在 `assisted` 模式下，已配置的 `recipientControls` 要按页面原值核对，非空 `recipients` 白名单限制接收范围；没有配置不扩大本次授权，不从留痕账号池推断审批或接收权限。
 
-看板显示当前分支、模式、阶段、步骤、阻塞原因。耗时页区分规划、浏览器、Look 和流程等待，并列出操作组数、执行步骤数、已验证映射复用、原生回退和留痕槽数。等待可能包含在浏览器耗时中，不做累加。模型用时、调用数及 Token 只接受真实宿主分段数据。两小时是 DMS B 线同范围实测目标，不能由离线耗时推算。
+在 `progressUrl` 看板查看当前分支、模式、阶段、步骤和阻塞原因。专用及操作组执行时可[观看或接管实时画面](BROWSER.md#后台执行与查看页面)，按当前泳道和账号切换无头业务页。耗时页区分规划、浏览器、Look 和流程等待，并列出操作组数、执行步骤数、已验证映射复用、原生回退和留痕槽数。等待可能包含在浏览器耗时中，不做累加。模型用时、调用数及 Token 只接受真实宿主分段数据。两小时是 DMS B 线同范围实测目标，不能由离线耗时推算。
+
+## 并行执行与隔离
+
+原配置按单路推进。[启用并行](../AI-SETUP.md#按需开启并行)后，服务只分派前置已通过、无缺口的 `dedicated` 分支。账号按真实身份整组占用，同一身份不会因角色名不同而重复分配。两个独立账号可各跑一个单人分支；需要双签、多角色或造数时，两号共同服务一个分支。两个双签分支同时运行需要四个获准账号。`assisted` 操作组和 `native` 交接不并行派发。
+
+以下分支须等其他分支结束后单独执行：指定原单、`serial:true`、`Dms_AdvancePrint`、`Dms_RecoveryPeriod`、`TC-066`、共享字典、全局参数和在途冻结。并行分支的样本前缀、变量、页面、写入断点和回执相互隔离。相同条件下可复用经核库的[前置数据](CASES.md#按需造数)，不共用可编辑表单。恢复时沿用原泳道、账号组和单据，不能临时换号、改前缀或关闭并行后续接。
+
+看板列出活跃泳道、各分支步骤和等待原因。`parallelMs` 为调度期间墙钟耗时，`sumBranchMs` 为各分支耗时之和。看板的并发加速比 `speedup = sumBranchMs / parallelMs` 反映本次执行的时间重叠程度；比较版本性能应另做同条件、同范围计时。
 
 ## 启动、查看与恢复
 
-导入和规划不开业务页面。启动前按[环境配置](../AI-SETUP.md)核实隔离站点、项目、机构、角色、接收范围、附件和操作影响。只在已授权范围内启动。`dedicated`、`assisted` 和快测按需复用或登录专用窗口，不必逐个预开。若状态显示 `source:"local-config"` 和 `RESTART_REQUIRED`，仅表示本机只读自检；保留原任务和待核回执，待服务安全重启后再确认策略。
+导入和规划不开业务页面。启动前按[环境配置](../AI-SETUP.md)核实隔离站点、项目、机构、角色、接收范围、附件和操作影响。只在已授权范围内启动。`dedicated`、`assisted` 和快测按测试身份复用无头会话，不必为每个角色单独登录。若状态显示 `source:"local-config"` 和 `RESTART_REQUIRED`，仅表示本机只读自检；保留原任务和待核回执，待服务安全重启后再确认策略。
 
 ```powershell
 .\gxp-test.cmd task start --plan-id $plan.planId
@@ -75,8 +85,22 @@ B2 的 `runPlan` 使用原 T01–T04。优先读 `vars.fileCodeStrategy/fileType
 ```
 
 - 只查看用 `status`。`next` 续接活动任务、执行器意外中断的断点，或为已修复分支安排复测。主动暂停要用 `resume`；取消不会撤销已经提交的业务操作。
-- 任务 `FINISHED` 后，前置已恢复的阻塞或未验证分支可用 `retry --task-id $plan.taskId --restored B4.lineage` 指定。失败分支须先把对应问题标为 `FIXED`。每个分支至多复测一次，原单、未决写入和挂起项不重跑。
-- `pending` 表示先核实原单和原回执，不能用复测代替未决结果。
+- 任务 `FINISHED` 后，前置已恢复的阻塞或未验证分支可用 `retry --task-id $plan.taskId --restored B4.lineage` 指定。普通复测中，失败分支须先把对应问题标为 `FIXED`。每个分支至多复测一次，原单、未决写入和挂起项不重跑。
+- `pending` 或造数阶段的 `seedPending` 表示先核实原单和原回执，不能用复测代替未决结果。若遇超时，先看[异常诊断](WORKFLOW.md#排查异常与超时)。
+
+## 按发布动作增量复测
+
+任务 `FINISHED` 后，确认修复已发布并获准复测，可沿用原 `taskId` 指定本次变更动作码。以下两种入口任选一个，以实际动作码替换示例值：
+
+```js
+test_task({action:"retry", taskId, actionCodes:["x3QippJQ", "aI0sWVQt"]})
+```
+
+```powershell
+.\gxp-test.cmd task retry --task-id $plan.taskId --action-codes x3QippJQ aI0sWVQt
+```
+
+调度器选取引用这些动作的分支、此前失败、阻塞或未验证的分支，以及依赖上述分支的下游。未受影响且有通过证据的分支沿用原尝试（`carried`）；报告时与本次实跑分开。没有动作命中就停止，不扩大到全量。不能同时传 `--restored`。未决写入、挂起、显式禁止复测、仍有配置缺口或已跳过的分支不重放。
 
 ## 用同一批实测结果核对新主项
 
@@ -122,7 +146,7 @@ $combined.jobs | Where-Object { $_.itemIds -contains 'A7' } | ConvertTo-Json -De
 
 ## 复用验证过的定位
 
-自动登记只收录通过验收且与当前发布动作匹配的控件。运行时须在指定页面、子窗和弹窗内唯一定位；写入控件还需同一操作、同一业务对象的回执。已标定的定位优先。环境、项目、应用、机构、角色、宿主、模式、分支或发布版本变化时重新验证。
+自动登记只收录通过验收且与当前发布动作匹配的控件。运行时须在指定页面、子窗和弹窗内唯一定位；写入控件还需同一操作、同一业务对象的回执。已标定的定位优先。菜单缓存只保存导航区域及静态标识，不存临时 URL、输入值或业务单号。环境、站点、项目、应用、机构、身份、角色、宿主、模式、分支或发布版本变化时重新验证。
 
 同一控件出现两个不同定位，或复用前发现旧定位失效时，只停用该控件。后续两次独立实测的 `runId` 必须不同，且唯一定位、页面与容器、控件类型和发布元数据一致，才会恢复登记。冲突当轮和重复上报不计数。写入控件每次都要有当次业务对象的真实回执，不为恢复定位额外提交。
 

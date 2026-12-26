@@ -19,6 +19,8 @@
 
 ## 机构与发布范围
 
+并行分支通过常驻 Look 连接按请求 ID 分别接收结果，各自绑定当前机构。单个任务内可合并相同的元数据请求，成功后缓存 20 秒，连接重建后失效。发布判定、业务行查询与写后核验不使用这份缓存。不要在任务中切换 Look 项目或激活版本。
+
 - `@login` 优先复用浏览器当前机构 ID。无 ID 时，按登录界面上的机构全名精确查询未删除的 DMS 等级配置，所有匹配行必须是同一 ID。重名、缺配置或截断时请提供页面中可读的 `browser.orgIdSelector`；不要猜 ID。若 `look.orgId` 填的是固定 ID，仍要求与实际机构一致。
 - 发现页面时只收集已发布动作中的组件和公共调用线索。每个动作至多返回 20 个命中节点，`partial` 表示证据不全。运行控件和菜单路径需在测试浏览器内另行校准。
 - [清单验收](ACCEPTANCE.md)按分支绑定 Look 的 `current_published`。历史保存回执和人工基线仅供追溯，未发布的草稿不参与判断。分支内复核的是同一动作的发布设计 ID 和发布内容。
@@ -40,6 +42,8 @@
 | revisionEffective | revisionInstance | 修订完成；主文件和原 N 行各有新正式版本及正文版本，原 Y 行保留版本，旧版属性及正文关联不变；返回 revisionDocumentId、revisionVersion 及对应子行标识 |
 
 此套件要求每份变更只有一个未删除的目标明细。Y/N 后缀跟随最初的子记录身份，修订后仍然区分两行。没有历史数据回填或跨机构查找。
+
+[按需造数](CASES.md#按需造数)在 T01 的 `changeNewCompleted` 检查后，再按本批 `changeNewDetailId` 和当前机构查询 `gxp_dms_document_change_detailed`。只接受唯一、未删除、状态为 `pendingExecution`、类型为 `fileAddition`、`is_form=Y` 的明细，核对 `file_code` 与本批编号一致后再导出。Look 只读核验，创建和审批均走业务页面。
 
 ## 扩展单行断言
 

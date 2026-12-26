@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { z } from 'zod';
 import { Blocked } from '../types.js';
+import { HangTimeout, watchLook } from '../storage/diagnostics.js';
 
 export type ReadTool =
   | 'search_pages'
@@ -28,7 +29,50 @@ export interface Reader {
   readRaw?(tool: ReadTool, args: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
-function extractPayload(reply: { structuredContent?: unknown; content?: unknown }): Record<string, unknown> | undefined {
+/** Share structural hints within one task, never publication decisions, row
+ * probes or SQL. A new stdio child may point to another activated project. */
+export class LookMetadata {
+  private readonly entries=new Map<string,{until:number;value:Promise<unknown>}>();
+  private generation?:number;
+
+  clear(){this.entries.clear()}
+
+  async get<T>(reader:LookTransport,key:string,load:()=>Promise<T>):Promise<T>{
+    if(this.generation!==reader.generation){
+      this.clear();
+      this.generation=reader.generation;
+    }
+    const existing=this.entries.get(key);
+    if(existing&&existing.until>Date.now())return structuredClone(await existing.value as T);
+    const entry={until:Infinity,value:load()};
+    this.entries.set(key,entry);
+    try{
+      const result=await entry.value;
+      entry.until=Date.now()+20_000;
+      if(this.entries.size>128){
+        for(const [id,value] of this.entries){
+          if(value.until!==Infinity)this.entries.delete(id);
+          if(this.entries.size<=128)break;
+        }
+      }
+      return structuredClone(result);
+    }catch(error){
+      if(this.entries.get(key)===entry)this.entries.delete(key);
+      throw error;
+    }
+  }
+
+  reader(source:LookTransport):Reader{
+    return {read:(tool,args,shape)=>{
+      const read=()=>source.read(tool,args,shape);
+      if(tool!=='describe_table'&&tool!=='list_page_actions'&&
+          !(tool==='inspect_action'&&args.version==='published'&&args.expected_binding))return read();
+      return this.get(source,JSON.stringify([tool,args]),read);
+    }};
+  }
+}
+
+function extractPayload(reply: Record<string,unknown>): Record<string, unknown> | undefined {
   const structured = z.record(z.unknown()).safeParse(reply.structuredContent);
   if (structured.success) return structured.data;
   if (Array.isArray(reply.content)) {
@@ -49,6 +93,10 @@ function extractPayload(reply: { structuredContent?: unknown; content?: unknown 
 export class LookTransport implements Reader {
   private client?: Client;
   private connecting?: Promise<void>;
+  private closed=0;
+  private epoch=0;
+
+  get generation(){return this.epoch}
 
   constructor(private root: string, private timeout: number) {}
 
@@ -59,6 +107,7 @@ export class LookTransport implements Reader {
   async connect() {
     if (this.client) return;
     if (this.connecting) return this.connecting;
+    const closed=this.closed;
     this.connecting = (async () => {
       const entry = join(this.root, 'scripts', 'start_mcp.mjs');
       if (!isAbsolute(this.root) || !existsSync(entry)) {
@@ -72,15 +121,18 @@ export class LookTransport implements Reader {
         env: { PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' },
         stderr: 'ignore'
       });
-      io.onclose = () => {
+      client.onclose = () => {
         if (this.client === client) this.client = undefined;
       };
       try {
-        await client.connect(io, { timeout: this.timeout });
+        await watchLook('connect',this.timeout,()=>client.connect(io,{timeout:this.timeout})
+          .catch(()=>{throw new Blocked('Look stdio 未就绪，请检查本机 Look 安装与运行环境')}));
+        if(closed!==this.closed)throw new Blocked('Look 已关闭');
         this.client = client;
-      } catch {
+        this.epoch++;
+      } catch(error) {
         await io.close().catch(() => {});
-        throw new Blocked('Look stdio 未就绪，请检查本机 Look 安装与运行环境');
+        throw error;
       }
     })();
     try {
@@ -91,53 +143,47 @@ export class LookTransport implements Reader {
   }
 
   async close() {
+    this.closed++;
     const active = this.client;
     this.client = undefined;
     await active?.close().catch(() => {});
+    await this.connecting?.catch(()=>{});
+  }
+
+  private async call(tool:ReadTool,args:Record<string,unknown>,retry:boolean) {
+    const closed=this.closed;
+    if(!this.client)await this.connect();
+    const client=this.client;
+    if(!client)throw new Blocked('Look 已断开');
+    // The MCP SDK matches replies by JSON-RPC id. Keep individual deadlines
+    // independent; a local timeout must not tear down another lane's session.
+    const invoke=(target:Client)=>watchLook(tool,this.timeout,async()=>{
+      const reply=await target.callTool({name:tool,arguments:args},undefined,{timeout:this.timeout})
+        .catch(()=>{throw new Blocked(`Look ${tool} 超时或不可用`)});
+      if(reply.isError)throw new Blocked(`Look ${tool} 拒绝读取`);
+      const raw=extractPayload(reply);
+      if(raw?.error_code==='evidence_binding_mismatch')
+        throw new Blocked('Look 项目、页面或版本已变化，需重新确认范围');
+      if(!raw||raw.blocked||raw.error||raw.ok===false)throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
+      return raw;
+    });
+    try{return await invoke(client)}
+    catch(error){
+      // Only the raw diagnostic reader retried a disconnected stdio child.
+      if(!retry||this.closed!==closed||this.client===client||error instanceof HangTimeout)throw error;
+      await this.connect();
+      if(!this.client)throw error;
+      return invoke(this.client);
+    }
   }
 
   async readRaw(tool: ReadTool, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.client) await this.connect();
-    const reply = await this.client!.callTool({ name: tool, arguments: args }, undefined, {
-      timeout: this.timeout
-    }).catch(async () => {
-      // One automatic reconnect attempt if the persistent stdio child died
-      await this.close();
-      await this.connect();
-      return this.client!.callTool({ name: tool, arguments: args }, undefined, {
-        timeout: this.timeout
-      }).catch(() => {
-        throw new Blocked(`Look ${tool} 超时或不可用`);
-      });
-    });
-    if (reply.isError) throw new Blocked(`Look ${tool} 拒绝读取`);
-    const raw = extractPayload(reply as { structuredContent?: unknown; content?: unknown });
-    if (!raw) throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
-    if (raw.error_code === 'evidence_binding_mismatch') {
-      throw new Blocked('Look 项目、页面或版本已变化，需重新确认范围');
-    }
-    if (raw.blocked || raw.error || raw.ok === false) {
-      throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
-    }
-    return raw;
+    return this.call(tool,args,true);
   }
 
   async read<T extends z.ZodTypeAny>(tool: ReadTool, args: Record<string, unknown>, shape: T): Promise<z.output<T>> {
-    if (!this.client) throw new Blocked('请先连接 Look');
-    const reply = await this.client.callTool({ name: tool, arguments: args }, undefined, {
-      timeout: this.timeout
-    }).catch(() => {
-      throw new Blocked(`Look ${tool} 超时或不可用`);
-    });
-    if (reply.isError) throw new Blocked(`Look ${tool} 拒绝读取`);
-    const raw = extractPayload(reply as { structuredContent?: unknown; content?: unknown });
-    if (raw?.error_code === 'evidence_binding_mismatch') {
-      throw new Blocked('Look 项目、页面或版本已变化，需重新确认范围');
-    }
-    const result = shape.safeParse(raw);
-    if (!result.success || raw?.blocked || raw?.error || raw?.ok === false) {
-      throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
-    }
+    const result = shape.safeParse(await this.call(tool,args,false));
+    if(!result.success)throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
     return result.data;
   }
 }

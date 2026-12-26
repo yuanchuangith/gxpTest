@@ -1,0 +1,755 @@
+{
+  "version": 2,
+  "module": "rms",
+  "name": "GXP 记录使用与台账（RMS）",
+  "description": "记录模板与组合配置、记录使用申请、审批、打印、发放、领用、交回及收发平衡。",
+  "pages": {
+    "jilushenqingxinxi": {
+      "route": "jilushenqingxinxi",
+      "title": "记录申请信息",
+      "smoke": { "nodeId": "rms.application_config", "marker": "applicationinfo", "action": "YVL65Uer" },
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录配置" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录申请信息" }
+      ],
+      "components": {
+        "applicationinfo": {
+          "key": "applicationinfo",
+          "label": "申请信息",
+          "type": "FormTables",
+          "selector": "[data-component-key='applicationinfo'],[controlid='applicationinfo']"
+        }
+      },
+      "actions": [{ "code": "YVL65Uer", "name": "记录申请信息" }],
+      "source": "curated"
+    },
+    "jilushenqingxinxixinzeng": {
+      "route": "jilushenqingxinxixinzeng",
+      "title": "记录申请信息新增",
+      "smoke": { "nodeId": "rms.application_options", "marker": "form_type_id", "action": "wfMprIEx" },
+      "menuPath": [{ "action": "open", "component": "jilushenqingxinxixinzeng" }],
+      "components": {
+        "form_type_id": {
+          "key": "form_type_id",
+          "label": "记录类型",
+          "type": "EformStaticList",
+          "selector": "[data-component-key='form_type_id'],[controlid='form_type_id']",
+          "options": {
+            "batchProductionRecord": "批生产记录",
+            "inspectionRecord": "检验记录",
+            "batchPackagingRecord": "批包装记录",
+            "documentRecord": "成册记录",
+            "pageRecord": "页记录",
+            "templateRecord": "模板记录",
+            "template": "模板",
+            "labeling": "标识"
+          }
+        },
+        "required": {
+          "key": "required",
+          "label": "是否必填",
+          "type": "EformStaticList",
+          "selector": "[data-component-key='required'],[controlid='required']"
+        },
+        "reviewer_name_cn": {
+          "key": "reviewer_name_cn",
+          "label": "显示字段（Cn）",
+          "type": "EformInput",
+          "selector": "[data-component-key='reviewer_name_cn'],[controlid='reviewer_name_cn']"
+        }
+      },
+      "actions": [{ "code": "wfMprIEx", "name": "隐藏记录类型禁选项" }],
+      "source": "curated"
+    },
+    "zuhejilupeizhiweihu": {
+      "route": "zuhejilupeizhiweihu",
+      "title": "组合记录配置维护",
+      "smoke": { "nodeId": "rms.combination_record", "marker": "recordinfoTable", "action": "asL9Q6vH" },
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录配置" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "组合记录配置维护" }
+      ],
+      "components": {
+        "recordinfoTable": {
+          "key": "recordinfoTable",
+          "label": "记录信息列表",
+          "type": "FormTables",
+          "selector": "[data-component-key='recordinfoTable'],[controlid='recordinfoTable']"
+        },
+        "responsibility_dept": {
+          "key": "responsibility_dept",
+          "label": "责任部门",
+          "type": "EformMemberSelect",
+          "selector": "[data-component-key='responsibility_dept'],[controlid='responsibility_dept']"
+        }
+      },
+      "actions": [{ "code": "asL9Q6vH", "name": "组合记录主动作" }, { "code": "9sCc3WyH", "name": "文件预览" }],
+      "source": "curated"
+    },
+    "mobanjilu": {
+      "route": "mobanjilu",
+      "title": "模板记录",
+      "menuPath": [{ "action": "open", "component": "mobanjilu" }],
+      "components": {},
+      "actions": [],
+      "source": "curated"
+    },
+    "dayinshenqing": {
+      "route": "dayinshenqing",
+      "title": "记录使用申请",
+      "smoke": { "nodeId": "rms.record_apply", "marker": "FormTables_tq5v8vydte6", "action": "M7eIkGdT" },
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录使用申请" },
+        { "action": "wait", "component": "FormTables_tq5v8vydte6" }
+      ],
+      "components": {
+        "applyKey": { "key": "applyKey", "label": "applyKey", "type": "recordKey" },
+        "recordReason": { "key": "recordReason", "label": "申请理由", "type": "unknown" },
+        "addCombination": { "key": "addCombination", "label": "组合记录", "type": "businessPicker" },
+        "departmentApprover": { "key": "departmentApprover", "label": "部门审核人", "type": "member" },
+        "qaApprover": { "key": "qaApprover", "label": "QA", "type": "member" },
+        "submitRecordApply": { "key": "submitRecordApply", "label": "发起", "type": "unknown" },
+        "applyInstance": { "key": "applyInstance", "label": "实例号", "type": "unknown" },
+        "FormTables_tq5v8vydte6": {
+          "key": "FormTables_tq5v8vydte6",
+          "label": "记录文件信息",
+          "type": "FormTables",
+          "selector": "[data-component-key='FormTables_tq5v8vydte6'],[controlid='FormTables_tq5v8vydte6']"
+        },
+        "ProcessButton_agqamumcs9s": {
+          "key": "ProcessButton_agqamumcs9s",
+          "label": "流程",
+          "type": "ProcessButton",
+          "selector": "[data-component-key='ProcessButton_agqamumcs9s'],[controlid='ProcessButton_agqamumcs9s']"
+        },
+        "EformApplicationDept_qa65sfqgl5a": {
+          "key": "EformApplicationDept_qa65sfqgl5a",
+          "label": "申请部门",
+          "type": "EformApplicationDept",
+          "selector": "[data-component-key='EformApplicationDept_qa65sfqgl5a'],[controlid='EformApplicationDept_qa65sfqgl5a']"
+        },
+        "EformMemberSelect_tqp3n1uv2qa": {
+          "key": "EformMemberSelect_tqp3n1uv2qa",
+          "label": "使用部门",
+          "type": "EformMemberSelect",
+          "selector": "[data-component-key='EformMemberSelect_tqp3n1uv2qa'],[controlid='EformMemberSelect_tqp3n1uv2qa']"
+        }
+      },
+      "actions": [{ "code": "M7eIkGdT", "name": "打印申请" }],
+      "source": "curated"
+    },
+    "dayinshenqing_jiluwenjian": {
+      "route": "dayinshenqing_jiluwenjian",
+      "title": "记录文件编辑",
+      "smoke": { "nodeId": "rms.record_detail", "marker": "ApplyCopies", "action": "t1XGYIgM" },
+      "menuPath": [{ "action": "open", "component": "dayinshenqing_jiluwenjian" }],
+      "components": {
+        "recordPurpose": { "key": "recordPurpose", "label": "用途", "type": "unknown" },
+        "recordCopies": { "key": "recordCopies", "label": "份数", "type": "unknown" },
+        "recordPaper": { "key": "recordPaper", "label": "纸张", "type": "select", "options": { "dustfree": "灭菌纸" } },
+        "recordRange": { "key": "recordRange", "label": "打印范围", "type": "select", "options": { "all": "全部" } },
+        "saveRecord": { "key": "saveRecord", "label": "保存", "type": "unknown" },
+        "ApplyCopies": {
+          "key": "ApplyCopies",
+          "label": "申请数量",
+          "type": "EformNumber",
+          "selector": "[data-component-key='ApplyCopies'],[controlid='ApplyCopies']"
+        },
+        "PaperSize": {
+          "key": "PaperSize",
+          "label": "材质",
+          "type": "EformStaticList",
+          "selector": "[data-component-key='PaperSize'],[controlid='PaperSize']",
+          "options": { "dustfree": "灭菌纸" }
+        },
+        "Pages": {
+          "key": "Pages",
+          "label": "页码",
+          "type": "EformInput",
+          "selector": "[data-component-key='Pages'],[controlid='Pages']"
+        },
+        "fixfileinfo": {
+          "key": "fixfileinfo",
+          "label": "混合记录文件",
+          "type": "FileUploadExt",
+          "selector": "[data-component-key='fixfileinfo'],[controlid='fixfileinfo']"
+        },
+        "FormTables_gijgqec9lqu": {
+          "key": "FormTables_gijgqec9lqu",
+          "label": "打印配置",
+          "type": "FormTables",
+          "selector": "[data-component-key='FormTables_gijgqec9lqu'],[controlid='FormTables_gijgqec9lqu']"
+        }
+      },
+      "actions": [{ "code": "t1XGYIgM", "name": "记录详情页面配置" }, { "code": "F6mCh4SY", "name": "保存事件" }],
+      "source": "curated"
+    },
+    "shenqingjilu": {
+      "route": "shenqingjilu",
+      "title": "申请记录",
+      "smoke": { "nodeId": "rms.application_history", "marker": "GxpSmartTables_f6bnqa0j1xb", "action": "Bk9ry46I" },
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录申请" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "申请记录" }
+      ],
+      "components": {
+        "GxpSmartTables_f6bnqa0j1xb": {
+          "key": "GxpSmartTables_f6bnqa0j1xb",
+          "label": "列表",
+          "type": "GxpSmartTables",
+          "selector": "[data-component-key='GxpSmartTables_f6bnqa0j1xb'],[controlid='GxpSmartTables_f6bnqa0j1xb']"
+        }
+      },
+      "actions": [{ "code": "Bk9ry46I", "name": "申请记录" }],
+      "source": "curated"
+    },
+    "jilu-liuchengshenpi": {
+      "route": "jilu-liuchengshenpi",
+      "title": "记录-流程审批",
+      "menuPath": [{ "action": "open", "component": "jilu-liuchengshenpi" }],
+      "components": {},
+      "actions": [],
+      "source": "curated"
+    },
+    "wenjian-wodedaiban": {
+      "route": "wenjian-wodedaiban",
+      "title": "记录-我的待办",
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "我的待办" }
+      ],
+      "components": {
+        "taskId": { "key": "taskId", "label": "任务号", "type": "recordKey" },
+        "taskInstance": { "key": "taskInstance", "label": "实例号", "type": "recordKey" },
+        "taskNode": { "key": "taskNode", "label": "节点", "type": "text" },
+        "taskAssignee": { "key": "taskAssignee", "label": "当前处理人", "type": "member" },
+        "todoGrid": { "key": "todoGrid", "label": "待办列表", "type": "table" }
+      },
+      "actions": [],
+      "source": "curated"
+    },
+    "jiludayin": {
+      "route": "jiludayin",
+      "title": "记录打印",
+      "smoke": { "nodeId": "rms.record_print", "marker": "GxpSmartTables_3amm84c8ue5", "action": "QoQK9XXr" },
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录台账" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录打印" }
+      ],
+      "components": {
+        "GxpSmartTables_3amm84c8ue5": {
+          "key": "GxpSmartTables_3amm84c8ue5",
+          "label": "列表",
+          "type": "GxpSmartTables",
+          "selector": "[data-component-key='GxpSmartTables_3amm84c8ue5'],[controlid='GxpSmartTables_3amm84c8ue5']"
+        }
+      },
+      "actions": [
+        { "code": "QoQK9XXr", "name": "记录管理" },
+        { "code": "Cm5FBj7F", "name": "权限过滤" },
+        { "code": "loUloa6p", "name": "记录管理行类时间" }
+      ],
+      "source": "curated"
+    },
+    "jilufafang": {
+      "route": "jilufafang",
+      "title": "记录发放",
+      "smoke": { "nodeId": "rms.record_issue", "marker": "RecordDistribution", "action": "htjh08Tb" },
+      "menuPath": [{ "action": "open", "component": "jilufafang" }],
+      "components": {
+        "RecordDistribution": {
+          "key": "RecordDistribution",
+          "label": "列表",
+          "type": "GxpSmartTables",
+          "selector": "[data-component-key='RecordDistribution'],[controlid='RecordDistribution']"
+        }
+      },
+      "actions": [
+        { "code": "htjh08Tb", "name": "确认签收和发放" },
+        { "code": "TcDnYIn8", "name": "权限过滤" },
+        { "code": "vs7bor5v", "name": "记录发放行内事件" },
+        { "code": "gtmRPFhe", "name": "页面初始化" }
+      ],
+      "source": "curated"
+    },
+    "jilulingyong": {
+      "route": "jilulingyong",
+      "title": "记录领用",
+      "smoke": { "nodeId": "rms.record_receive", "marker": "ReceiveTable", "action": "wmDC7HqY" },
+      "menuPath": [{ "action": "open", "component": "jilulingyong" }],
+      "components": {
+        "ReceiveTable": {
+          "key": "ReceiveTable",
+          "label": "列表",
+          "type": "FormTables",
+          "selector": "[data-component-key='ReceiveTable'],[controlid='ReceiveTable']"
+        },
+        "InsertRecipientsInfos": {
+          "key": "InsertRecipientsInfos",
+          "label": "领用信息",
+          "type": "EformTextArea",
+          "selector": "[data-component-key='InsertRecipientsInfos'],[controlid='InsertRecipientsInfos']"
+        },
+        "barcodes": {
+          "key": "barcodes",
+          "label": "条码",
+          "type": "EformInput",
+          "selector": "[data-component-key='barcodes'],[controlid='barcodes']"
+        }
+      },
+      "actions": [{ "code": "wmDC7HqY", "name": "记录领用" }],
+      "source": "curated"
+    },
+    "jilujiaohui": {
+      "route": "jilujiaohui",
+      "title": "记录交回",
+      "smoke": { "nodeId": "rms.record_return", "marker": "RecordDistribution", "action": "0Ln6X6dc" },
+      "menuPath": [{ "action": "open", "component": "jilujiaohui" }],
+      "components": {
+        "RecordDistribution": {
+          "key": "RecordDistribution",
+          "label": "列表",
+          "type": "GxpSmartTables",
+          "selector": "[data-component-key='RecordDistribution'],[controlid='RecordDistribution']"
+        }
+      },
+      "actions": [{ "code": "0Ln6X6dc", "name": "记录交回" }, { "code": "JyDCQIus", "name": "权限过滤" }],
+      "source": "curated"
+    },
+    "jilushoufapingheng": {
+      "route": "jilushoufapingheng",
+      "title": "记录收发平衡",
+      "smoke": { "nodeId": "rms.record_balance", "marker": "RecordDistribution", "action": "Sm6Vud4n" },
+      "menuPath": [{ "action": "open", "component": "jilushoufapingheng" }],
+      "components": {
+        "RecordDistribution": {
+          "key": "RecordDistribution",
+          "label": "列表",
+          "type": "GxpSmartTables",
+          "selector": "[data-component-key='RecordDistribution'],[controlid='RecordDistribution']"
+        }
+      },
+      "actions": [{ "code": "Sm6Vud4n", "name": "不平衡登记" }, { "code": "fILrZCSf", "name": "权限过滤" }],
+      "source": "curated"
+    }
+  },
+  "nodes": {
+    "rms.application_config": {
+      "id": "rms.application_config",
+      "name": "记录申请信息配置",
+      "module": "rms",
+      "description": "本机构记录申请信息设置。核对记录类型及必填要求，不自动改共享设置。",
+      "pageRoute": "jilushenqingxinxi",
+      "menuPath": ["记录", "记录配置", "记录申请信息"],
+      "role": "drafter",
+      "actions": ["YVL65Uer"],
+      "tables": ["gxp_rms_sys_application_info"],
+      "requires": [],
+      "produces": [
+        {
+          "entity": "application_info",
+          "table": "gxp_rms_sys_application_info",
+          "exports": ["applicationInfoId", "formTypeId"]
+        }
+      ],
+      "dataCheck": {
+        "description": "本机构已登记的记录申请类型",
+        "mode": "records",
+        "table": "gxp_rms_sys_application_info",
+        "columns": ["id", "form_type_id", "form_type_name"],
+        "filters": [{ "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "applicationInfoId": "id", "formTypeId": "form_type_id" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": true, "blockerHint": "由管理员配置记录申请信息，不通过测试批次修改机构配置。", "steps": [] },
+      "nextNodes": ["rms.record_apply"]
+    },
+    "rms.application_options": {
+      "id": "rms.application_options",
+      "name": "记录申请信息新增选项",
+      "module": "rms",
+      "description": "在空白新增窗口展开记录类型，核对完整选项原码后取消，不保存。",
+      "pageRoute": "jilushenqingxinxixinzeng",
+      "menuPath": ["记录", "记录配置", "记录申请信息", "新增"],
+      "role": "drafter",
+      "actions": ["wfMprIEx"],
+      "tables": ["gxp_rms_sys_application_info"],
+      "requires": [],
+      "produces": [{ "entity": "application_options", "table": "gxp_rms_sys_application_info", "exports": [] }],
+      "autoSeed": { "supported": false, "adminRequired": true, "blockerHint": "本页只核对可选类型，不代替管理员登记。", "steps": [] },
+      "nextNodes": []
+    },
+    "rms.record_template": {
+      "id": "rms.record_template",
+      "name": "已生效模板记录",
+      "module": "rms",
+      "description": "模板审批办结后以记录编号和记录业务版核对正式来源；页记录则按 DMS 正式文件核对。",
+      "pageRoute": "mobanjilu",
+      "menuPath": ["记录", "模板记录"],
+      "role": "drafter",
+      "actions": [],
+      "tables": ["gxp_rms_template_record"],
+      "requires": [],
+      "produces": [
+        {
+          "entity": "effective_template_record",
+          "table": "gxp_rms_template_record",
+          "exports": ["templateId", "templateCode", "templateVersion"]
+        }
+      ],
+      "dataCheck": {
+        "description": "本机构有效的正式模板记录及其业务版",
+        "mode": "records",
+        "table": "gxp_rms_template_record",
+        "columns": ["id", "template_record_code", "template_record_version", "record_status", "data_source_id"],
+        "filters": [
+          { "field": "record_status", "operator": "eq", "value": "effective" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "templateId": "id", "templateCode": "template_record_code", "templateVersion": "template_record_version" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需经批准的模板记录来源、正文升级和生效回执。", "steps": [] },
+      "nextNodes": ["rms.combination_record", "rms.record_apply"]
+    },
+    "rms.combination_record": {
+      "id": "rms.combination_record",
+      "name": "组合记录配置维护",
+      "module": "rms",
+      "description": "按组合名称及 ID 复用授权组合；分开核对模板和页记录的三态原码、原件与组合副本。",
+      "pageRoute": "zuhejilupeizhiweihu",
+      "menuPath": ["记录", "记录配置", "组合记录配置维护"],
+      "role": "drafter",
+      "actions": ["asL9Q6vH", "9sCc3WyH"],
+      "tables": ["gxp_rms_print_details", "gxp_rms_sys_combination_record"],
+      "requires": [
+        {
+          "nodeId": "rms.record_template",
+          "entity": "effective_template_record",
+          "description": "已生效模板记录",
+          "optional": true
+        }
+      ],
+      "produces": [{ "entity": "combination_record", "table": "gxp_rms_sys_combination_record", "exports": ["groupId", "groupName"] }],
+      "dataCheck": {
+        "description": "本机构未删除的组合记录；成员码和版本须在样板基线另核",
+        "mode": "records",
+        "table": "gxp_rms_sys_combination_record",
+        "columns": ["id", "form_name"],
+        "filters": [{ "field": "form_name", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "groupId": "id", "groupName": "form_name" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需本次授权的测试组合及精确成员基线，不修改共享组合。", "steps": [] },
+      "nextNodes": ["rms.record_apply"]
+    },
+    "rms.record_apply": {
+      "id": "rms.record_apply",
+      "name": "记录使用申请",
+      "module": "rms",
+      "description": "仅按本批指定的直接或组合来源申请。三态组合样板必须核对 Y、N、NULL 三个成员和复制链。",
+      "pageRoute": "dayinshenqing",
+      "menuPath": ["记录", "记录使用申请", "新增"],
+      "role": "drafter",
+      "actions": ["M7eIkGdT"],
+      "tables": ["gxp_rms_print_details", "gxp_rms_print_apply"],
+      "requires": [
+        {
+          "nodeId": "rms.record_template",
+          "entity": "effective_template_record",
+          "description": "已生效模板记录",
+          "optional": true
+        },
+        { "nodeId": "rms.combination_record", "entity": "combination_record", "description": "组合记录配置维护", "optional": true },
+        { "nodeId": "rms.application_config", "entity": "application_info", "description": "记录申请信息配置", "optional": true }
+      ],
+      "produces": [{ "entity": "print_application", "table": "gxp_rms_print_apply", "exports": ["recordId", "recordInstance"] }],
+      "dataCheck": {
+        "description": "本机构记录使用申请主键与流程实例",
+        "mode": "records",
+        "table": "gxp_rms_print_apply",
+        "columns": ["id", "incident", "flow_status"],
+        "filters": [{ "field": "incident", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "recordId": "id", "recordInstance": "incident" }
+      },
+      "autoSeed": {
+        "supported": false,
+        "adminRequired": false,
+        "blockerHint": "需指定授权来源及组合成员，执行已标定的 rms.record-apply 样板并核对发起回执。",
+        "steps": []
+      },
+      "nextNodes": ["rms.record_detail", "rms.application_history", "rms.record_review", "rms.record_approval"]
+    },
+    "rms.record_detail": {
+      "id": "rms.record_detail",
+      "name": "记录文件编辑",
+      "module": "rms",
+      "description": "按本申请主键和明细版本编辑用途、份数、纸张与范围；禁止在其他申请行操作。",
+      "pageRoute": "dayinshenqing_jiluwenjian",
+      "menuPath": ["记录", "记录使用申请", "编辑"],
+      "role": "drafter",
+      "actions": ["t1XGYIgM", "F6mCh4SY"],
+      "tables": ["gxp_rms_print_details"],
+      "requires": [{ "nodeId": "rms.record_apply", "entity": "print_application", "description": "记录使用申请" }],
+      "produces": [
+        {
+          "entity": "print_detail",
+          "table": "gxp_rms_print_details",
+          "exports": ["detailId", "detailParentId", "recordCode", "recordVersion"]
+        }
+      ],
+      "dataCheck": {
+        "description": "本机构未删除的打印明细及其来源主键",
+        "mode": "records",
+        "table": "gxp_rms_print_details",
+        "columns": [
+          "id",
+          "ref_id",
+          "form_code",
+          "form_version",
+          "form_type",
+          "allow_extend_edit",
+          "apply_copies",
+          "paper_size",
+          "print_range"
+        ],
+        "filters": [{ "field": "form_code", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "detailId": "id", "detailParentId": "ref_id", "recordCode": "form_code", "recordVersion": "form_version" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的记录文件编辑样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": []
+    },
+    "rms.application_history": {
+      "id": "rms.application_history",
+      "name": "申请记录",
+      "module": "rms",
+      "description": "看原申请记录、按精确编号复查；复制申请不代表发起成功。",
+      "pageRoute": "shenqingjilu",
+      "menuPath": ["记录", "记录申请", "申请记录"],
+      "role": "drafter",
+      "actions": ["Bk9ry46I"],
+      "tables": ["gxp_rms_print_apply"],
+      "requires": [{ "nodeId": "rms.record_apply", "entity": "print_application", "description": "记录使用申请" }],
+      "produces": [
+        {
+          "entity": "completed_application",
+          "table": "gxp_rms_print_apply",
+          "exports": ["originalApplyId", "originalInstance"]
+        }
+      ],
+      "dataCheck": {
+        "description": "已办结的原申请及流程实例",
+        "mode": "records",
+        "table": "gxp_rms_print_apply",
+        "columns": ["id", "incident", "flow_status"],
+        "filters": [
+          { "field": "flow_status", "operator": "eq", "value": "completed" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "originalApplyId": "id", "originalInstance": "incident" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的申请记录样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": []
+    },
+    "rms.record_review": {
+      "id": "rms.record_review",
+      "name": "记录待办审核",
+      "module": "rms",
+      "description": "按本批申请、实例、节点和待办核实处理人，必要预览完成后再审批。已办需另查工作流回执。",
+      "pageRoute": "wenjian-wodedaiban",
+      "menuPath": ["记录", "我的待办"],
+      "role": "departmentReviewer",
+      "actions": [],
+      "tables": ["act_hi_taskinst"],
+      "requires": [{ "nodeId": "rms.record_apply", "entity": "print_application", "description": "记录使用申请" }],
+      "produces": [{ "entity": "review_task", "table": "act_hi_taskinst", "exports": [] }],
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "待办必须由真实授权流程产生，不代办其他账号的任务。", "steps": [] },
+      "nextNodes": ["rms.record_approval"]
+    },
+    "rms.record_approval": {
+      "id": "rms.record_approval",
+      "name": "记录流程审批",
+      "module": "rms",
+      "description": "核对本批审批实例、已办结果及打印明细，不以任务消失判定完成。",
+      "pageRoute": "jilu-liuchengshenpi",
+      "menuPath": ["记录", "流程审批"],
+      "role": "qaReviewer",
+      "actions": [],
+      "tables": ["act_hi_procinst", "act_hi_taskinst", "gxp_rms_print_apply"],
+      "requires": [
+        { "nodeId": "rms.record_apply", "entity": "print_application", "description": "记录使用申请" },
+        { "nodeId": "rms.record_review", "entity": "review_task", "description": "记录待办审核", "optional": true }
+      ],
+      "produces": [
+        {
+          "entity": "approved_application",
+          "table": "gxp_rms_print_apply",
+          "exports": ["approvedRecordId", "approvedInstance"]
+        }
+      ],
+      "dataCheck": {
+        "description": "本机构审批已完成的记录申请",
+        "mode": "records",
+        "table": "gxp_rms_print_apply",
+        "columns": ["id", "incident", "flow_status"],
+        "filters": [
+          { "field": "flow_status", "operator": "eq", "value": "completed" },
+          { "field": "isDeleted", "operator": "eq", "value": 0 }
+        ],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "approvedRecordId": "id", "approvedInstance": "incident" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "缺少已办结的记录申请：按本批授权节点完成并核对原单回执。", "steps": [] },
+      "nextNodes": ["rms.record_print"]
+    },
+    "rms.record_print": {
+      "id": "rms.record_print",
+      "name": "记录打印",
+      "module": "rms",
+      "description": "按明细主键核对页数、材质、范围与条码。须先批准打印通道并完成预览，不自动触发打印。",
+      "pageRoute": "jiludayin",
+      "menuPath": ["记录", "记录台账", "记录打印"],
+      "role": "drafter",
+      "actions": ["QoQK9XXr", "Cm5FBj7F", "loUloa6p"],
+      "tables": ["gxp_rms_print_details", "gxp_rms_print_file"],
+      "requires": [{ "nodeId": "rms.record_approval", "entity": "approved_application", "description": "记录流程审批" }],
+      "produces": [{ "entity": "printed_record", "table": "gxp_rms_print_file", "exports": ["printFileId", "barcode", "detailId"] }],
+      "dataCheck": {
+        "description": "本机构带条码的记录打印详情",
+        "mode": "records",
+        "table": "gxp_rms_print_file",
+        "columns": ["id", "bar_code", "print_detail_id", "status", "form_code", "form_version"],
+        "filters": [{ "field": "bar_code", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "printFileId": "id", "barcode": "bar_code", "detailId": "print_detail_id" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "打印需要单独授权的设备通道、预览和明确的业务回执。", "steps": [] },
+      "nextNodes": ["rms.record_issue", "rms.record_balance"]
+    },
+    "rms.record_issue": {
+      "id": "rms.record_issue",
+      "name": "记录发放",
+      "module": "rms",
+      "description": "按打印明细和条码核对原任务发放信息。",
+      "pageRoute": "jilufafang",
+      "menuPath": ["记录", "记录发放"],
+      "role": "drafter",
+      "actions": ["htjh08Tb", "TcDnYIn8", "vs7bor5v", "gtmRPFhe"],
+      "tables": ["gxp_rms_print_file"],
+      "requires": [{ "nodeId": "rms.record_print", "entity": "printed_record", "description": "记录打印" }],
+      "produces": [{ "entity": "issued_record", "table": "gxp_rms_print_file", "exports": ["issuedPrintId", "issuedBarcode"] }],
+      "dataCheck": {
+        "description": "本机构已登记发放人的记录条码",
+        "mode": "records",
+        "table": "gxp_rms_print_file",
+        "columns": ["id", "bar_code", "issuer_id", "status", "print_detail_id"],
+        "filters": [{ "field": "issuer_id", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "issuedPrintId": "id", "issuedBarcode": "bar_code" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的记录发放样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": ["rms.record_receive"]
+    },
+    "rms.record_receive": {
+      "id": "rms.record_receive",
+      "name": "记录领用",
+      "module": "rms",
+      "description": "核对本批已发放原码、实际领用人、签收状态与用途。",
+      "pageRoute": "jilulingyong",
+      "menuPath": ["记录", "记录领用"],
+      "role": "drafter",
+      "actions": ["wmDC7HqY"],
+      "tables": ["gxp_rms_print_file"],
+      "requires": [{ "nodeId": "rms.record_issue", "entity": "issued_record", "description": "记录发放" }],
+      "produces": [{ "entity": "received_record", "table": "gxp_rms_print_file", "exports": ["receivedPrintId", "receivedBarcode"] }],
+      "dataCheck": {
+        "description": "本机构已登记签收人的记录条码",
+        "mode": "records",
+        "table": "gxp_rms_print_file",
+        "columns": ["id", "bar_code", "signer_id", "status", "print_detail_id"],
+        "filters": [{ "field": "signer_id", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "receivedPrintId": "id", "receivedBarcode": "bar_code" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的记录领用样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": ["rms.record_return"]
+    },
+    "rms.record_return": {
+      "id": "rms.record_return",
+      "name": "记录交回",
+      "module": "rms",
+      "description": "记录归还走记录交回入口，核对签收记录和交回回执，不进入文件借阅归还确认。",
+      "pageRoute": "jilujiaohui",
+      "menuPath": ["记录", "记录交回"],
+      "role": "drafter",
+      "actions": ["0Ln6X6dc", "JyDCQIus"],
+      "tables": ["gxp_rms_print_file"],
+      "requires": [{ "nodeId": "rms.record_receive", "entity": "received_record", "description": "记录领用" }],
+      "produces": [{ "entity": "returned_record", "table": "gxp_rms_print_file", "exports": ["returnedPrintId", "returnedBarcode"] }],
+      "dataCheck": {
+        "description": "本机构已登记交回人的记录条码",
+        "mode": "records",
+        "table": "gxp_rms_print_file",
+        "columns": ["id", "bar_code", "submitter_id", "status", "print_detail_id"],
+        "filters": [{ "field": "submitter_id", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "returnedPrintId": "id", "returnedBarcode": "bar_code" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的记录交回样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": ["rms.record_balance"]
+    },
+    "rms.record_balance": {
+      "id": "rms.record_balance",
+      "name": "记录收发平衡",
+      "module": "rms",
+      "description": "按本批纸质记录及原码追查未平衡原因，不自动修改台账。",
+      "pageRoute": "jilushoufapingheng",
+      "menuPath": ["记录", "记录收发平衡"],
+      "role": "drafter",
+      "actions": ["Sm6Vud4n", "fILrZCSf"],
+      "tables": ["gxp_rms_print_file"],
+      "requires": [
+        { "nodeId": "rms.record_print", "entity": "printed_record", "description": "记录打印" },
+        { "nodeId": "rms.record_return", "entity": "returned_record", "description": "记录交回", "optional": true }
+      ],
+      "produces": [
+        {
+          "entity": "record_balance",
+          "table": "gxp_rms_print_file",
+          "exports": ["balanceId", "balanceBarcode", "balanceStatus"]
+        }
+      ],
+      "dataCheck": {
+        "description": "本机构已登记平衡状态的记录条码",
+        "mode": "records",
+        "table": "gxp_rms_print_file",
+        "columns": ["id", "bar_code", "balanced", "origin_barcode", "status"],
+        "filters": [{ "field": "balanced", "operator": "ne", "value": "" }, { "field": "isDeleted", "operator": "eq", "value": 0 }],
+        "includeOrgScope": true,
+        "minRows": 1,
+        "exportMap": { "balanceId": "id", "balanceBarcode": "bar_code", "balanceStatus": "balanced" }
+      },
+      "autoSeed": { "supported": false, "adminRequired": false, "blockerHint": "需要本机构已核准的记录收发平衡样本，按本批业务键和回执核实。", "steps": [] },
+      "nextNodes": []
+    }
+  }
+}

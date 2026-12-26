@@ -23,6 +23,36 @@ const scope: Scope = {
 };
 
 describe('完整业务地图与无数据自动造数求解', () => {
+  it('旧快照不能覆盖造数配方；Look 补全控件时保留菜单别名、选项原码和依赖',async()=>{
+    const dir=await mkdtemp(path.join(tmpdir(),'cpm-map-merge-'));
+    const store=new Store(dir);
+    try{
+      const old=structuredClone(new BusinessMapEngine(store).getMap('dms'));
+      old.nodes['dms.doc_change_new'].autoSeed.steps=[{action:'fill',component:'retired'}];
+      old.nodes['dms.doc_new'].requires=[];
+      store.put('bmap','dms',old);
+      const engine=new BusinessMapEngine(store);
+      const before=engine.getMap('dms');
+      expect(before.nodes['dms.doc_change_new'].autoSeed.steps).toEqual([{action:'runCase',caseId:'T01'}]);
+      expect(before.nodes['dms.doc_new'].requires[0].nodeId).toBe('dms.doc_change_new');
+      const calls:string[]=[];
+      const result=await engine.buildMap({
+        async discoverPageMetadata(route){
+          calls.push(route);
+          return {title:route,route,pageId:'P',menuPath:[],actions:[],source:'metadata',components:{
+            FormType:{key:'FormType',label:'记录类型',type:'choice',events:[{eventName:'change',actionCode:'UnhVyDLx'}]}
+          }};
+        },async probeDataCheck(){throw new Error('规划不查询业务记录')}
+      },{routes:['fileReissue','wenjianbufaliucheng','newdocument']});
+      expect(calls).toEqual(['wenjianbufaliucheng','newdocument']);
+      expect(result.map.pages.newdocument.components.FormType).toMatchObject({
+        options:before.pages.newdocument.components.FormType.options,events:[{eventName:'change'}]
+      });
+      const flow=engine.traceFlow({pageRoute:'fileReissue'});
+      expect(flow.target).toMatchObject({id:'dms.doc_reissue',menuPath:['文件','已生效文件','分发信息调整']});
+      expect(engine.traceFlow({module:'rms',pageRoute:'recordApply'}).target?.pageRoute).toBe('dayinshenqing');
+    }finally{store.close();await rm(dir,{recursive:true,force:true})}
+  });
   it('按动作码反查实际业务流转拓扑（含模板记录改造动作）', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cpm-map-'));
     const store = new Store(dir);

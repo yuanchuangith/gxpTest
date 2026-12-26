@@ -110,7 +110,7 @@ describe('独立 SQL 行级核验',()=>{
   });
   it('发起、已办、完成和申请归属不能互相替代',async()=>{
     const f=db();f.addGroup();f.submit(false);
-    const req={template:'workflowReceipt',account:'yuan',scenario:rms.scenario,stage:'submitted'};
+    const req={template:'workflowReceipt',account:'qaPilot',scenario:rms.scenario,stage:'submitted'};
     expect((await f.verify(req)).extracted.incident).toBe('300');
     const task={...req,stage:'task',incident:'300',taskId:'taskdepartment',node:'department'};
     await expect(f.verify(task)).rejects.toThrow('唯一');

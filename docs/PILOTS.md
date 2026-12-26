@@ -10,7 +10,7 @@
 | 指定原生，或独立的预览、排版和未标定场景 | IAB，`native` | 原生 browser 子代理 |
 | 无匹配，或版本、授权、依赖不符 | 停止并说明缺口 | 同左 |
 
-只有已有明确入口、页面特征、可核实账号和回执时才启用专用执行。未标定时不把一次原生探索变成写入授权。已有校准但版本变化时停止重核，不切换浏览器续做同一单据。固定套件的原 CLI 入口不变。
+只有已有明确入口、页面特征、可核实账号和回执时才启用专用执行。未标定时不把一次原生探索变成写入授权。已有校准但版本变化时停止重核，不切换浏览器续做同一单据。固定套件的原 CLI 入口不变。两个样板仍按下方参数准备对象，不能启用 `autoSeed`。
 
 ## 1. 选本次参数
 
@@ -81,10 +81,10 @@
 }
 ```
 
-这两个专用样板的自审需显式启用 `allowSelfReview:true` 并核对 `accountId`。本机只允许 `yuan1` 在获准节点自审。固定套件和清单无需启用自审即可自动留痕。首签用实际登录号；同窗或连窗第二签从策略允许的候选池中排除首签，限 `yuan1 ↔ yuan2`。省略 `dualSignAccounts` 时默认只有这两个账号，空数组表示没有候选，不能改用 `yuan`。留痕不改变审批角色。见[留痕规则](../skills/gxp-test/references/operations.md)。
+这两个专用样板的自审需显式启用 `allowSelfReview:true` 并核对 `accountId`。样板沿用单路角色配置，只允许 `yuan1` 在获准节点自审。固定套件和清单无需启用自审即可自动留痕。首签用实际登录号；同窗或连窗第二签从策略允许的候选池中排除首签，本例限 `yuan1 ↔ yuan2`。省略 `dualSignAccounts` 时默认只有这两个账号，空数组表示没有候选，不能改用 `yuan`。留痕不改变审批角色。见[留痕规则](../skills/gxp-test/references/operations.md)。
 
-1. `browser.identitySelector` 读出完整账号而非同名用户的展示名。`browser.roles.drafter` 是已登录专用档案；`automation.accountId` 必须和实际会话相同。`recipients` 列出获准通知对象和所有部门全路径。`recipientControls` 分别为发起、各节点同意按钮提供页面上读取接收范围的控件键。同名控件在两个模块中定位不同时，在各自的 `calibrations` 条目内添加 `components` 覆盖，优先级高于通用 `browser.components`。
-2. `revision` 来自本次交接，`publishedDesignId` 来自 Look 当前动作发布版，`marker` 指向 `browser.components` 中唯一可见的版本页面特征。`browser.pages` 或 `navigation` 映射 `fileReissue`、`recordApply`、`taskMonitor`、`todo`。`readySelector` 用于明确就绪，不能以固定等候代替页面状态。
+1. `browser.identitySelector` 读出完整账号而非同名用户的展示名。`browser.roles.drafter.identity` 绑定 `yuan1`；`automation.accountId` 必须和实际会话相同。`recipients` 列出获准通知对象和所有部门全路径。`recipientControls` 分别为发起、各节点同意按钮提供页面上读取接收范围的控件键。同名控件在两个模块中定位不同时，在各自的 `calibrations` 条目内添加 `components` 覆盖，优先级高于通用 `browser.components`。
+2. `revision` 来自本次交接，`publishedDesignId` 来自 Look 当前动作发布版，`marker` 指向 `browser.components` 中唯一可见的版本页面特征。`browser.pages` 或 `navigation` 映射 `fileReissue`、`recordApply`、`taskMonitor`、`todo`。[菜单地图](../modules/common/menu-map.json)保留旧逻辑键：`fileReissue` 对应 `wenjianbufaliucheng`，`recordApply` 对应 `dayinshenqing`。`readySelector` 用于明确就绪，不能以固定等候代替页面状态。
 3. 对照 [DMS 控件](../modules/dms/reissue.json)、[RMS 控件](../modules/rms/record-apply.json) 填入本环境实际的 `selector`、`frame`、`scope`，这两个模块只在对应样板生效。`reissueKey` / `applyKey` 须能在首次明细保存前读到新表单业务键；`reissueInstance` / `applyInstance` 是发起后页面实例号。发起后立即对比独立 Look 回执。若只能取得旧单号或看不到业务键，不走高速模式。
 4. 业务对象选择器支持 `picker:{dialog,search,result,confirm}`，其中 `dialog`、`confirm` 为确切可见文字，`search`、`result` 为已标定的搜索框和行选择器；直接选入即关闭的弹窗省略 `confirm`。成员选择用完整账号，部门用完整路径，必要时用 `valueSelector` 标定回显。行唯一匹配编号、名称、版本和生效状态。保存按钮的 `readySelector` 要对应本次操作完成后的状态，不应在点击前已经满足。
 5. `workflow.reissue` / `workflow.recordApply` 沿用[工作流配置](WORKFLOW.md)。每个逻辑节点用真实节点名（例如部门审核、QA 审核）单独登记，允许自审的节点绑定 `roles:["drafter"]`，依次核对唯一任务，至少配置一个必要正文预览节点。`opinion` 可指定自动填写及回读的审批意见控件键。逐节点配置 `agree`、`preview`、`readOnly` 和独立的实际同意、退回结果。`auditActivity` 可选，已标定时等待弹窗出现。未配置时也按[业务留痕规则](../skills/gxp-test/references/operations.md)识别当前账号的新旧电子签名弹窗并自动输入 `1`。手动批次可用 `--audit-prompt` 指定本批覆盖值。
@@ -99,14 +99,14 @@ $plan = .\gxp-test.cmd plan --suite dms-reissue --import-id $import.importId --p
 $plan | ConvertTo-Json -Depth 12
 ```
 
-核对 `cases`、`roles`、`writes`、`parameters` 和 `gaps`。有缺口先处理。专用执行器按需打开或复用会话，无可用凭据或有身份挑战时交本人。确认页面没有未保存输入后，仅登记一次：
+核对 `cases`、`roles`、`writes`、`parameters` 和 `gaps`。有缺口先处理。专用执行器默认按身份复用无头会话。无可用凭据或有身份挑战时，按[登录与续接](../AI-SETUP.md#登录与续接)由本人显式开窗处理。确认页面没有未保存输入后，仅登记一次：
 
 ```powershell
 $run = .\gxp-test.cmd run --plan-id $plan.id | ConvertFrom-Json
 $run | ConvertTo-Json -Depth 12
 ```
 
-检查站点、项目、机构、接收范围、附件和写入影响，打开 `progressUrl`。**仅本人**运行返回的 `instruction`，在交互式终端输入完整批次号。AI 不代输。若已由 MCP 登记，不要再次 run。用 `status --run-id` 恢复摘要，`report --run-id` 取 HTML / JSON。等待核准、暂停与未验证不算通过。
+检查站点、项目、机构、接收范围、附件和写入影响，打开 `progressUrl`。运行时可[观看或接管实时画面](BROWSER.md#后台执行与查看页面)。**仅本人**运行返回的 `instruction`，在交互式终端输入完整批次号。AI 不代输。若已由 MCP 登记，不要再次 run。用 `status --run-id` 恢复摘要，`report --run-id` 取 HTML / JSON。等待核准、暂停与未验证不算通过。
 
 审批丢回执时先查已办；保存或发起结果不明时原地重放被禁止，按[恢复规则](WORKFLOW.md)处理。原生模式用 `--trace-id` 查询观察记录。页面只监听本机，结束 30 分钟后查看持久化报告；服务重启后重新取链接。页面刷新、断线重连和计时不产生模型调用。
 

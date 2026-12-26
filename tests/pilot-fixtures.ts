@@ -27,10 +27,10 @@ export function calibrated(p:Scenario){
   const cfg=loadConfig(join(root,'config/environments.example.json'));
   const {controls,page}=sampleMap(p);
   Object.assign(cfg.look,{projectId:'project',appId:'app',orgId:'O'});
-  cfg.automation={allowSelfReview:true,accountId:'yuan',displayName:'测试员'};
+  cfg.automation={allowSelfReview:true,accountId:'qaPilot',displayName:'测试员'};
   cfg.calibrations={[p.scenario]:{page,projectId:'project',appId:'app',revision:'r2',marker:'pageMarker',publishedDesignId:'v2'}};
-  cfg.vars={};cfg.navigation={};cfg.extraFields={};cfg.recipients=['测试/甲','测试/乙','yuan'];
-  cfg.browser.roles={drafter:{account:'dedicated',identity:'yuan'}};
+  cfg.vars={};cfg.navigation={};cfg.extraFields={};cfg.recipients=['测试/甲','测试/乙','qaPilot'];
+  cfg.browser.roles={drafter:{account:'dedicated',identity:'qaPilot'}};
   cfg.recipientControls={submitReissue:['receiver'],submitRecordApply:['receiver'],agree:['receiver']};
   const columns={row:'tbody tr',id:'.id',node:'.node',assignee:'.owner'};
   cfg.browser.components=Object.fromEntries(Object.keys(controls).map(k=>[k,{selector:'#'+k}]));
@@ -87,7 +87,7 @@ export function sampleDB(){
     ('1','O','group','T1','V1','templateRecord','Y','GT1','GV1',NULL,1,2,NULL,NULL,NULL,NULL,0,'U'),
     ('2','O','group','D1','V1','pageRecord','N','FD1','VD1',NULL,1,1,NULL,NULL,NULL,NULL,0,'U'),
     ('3','O','group','D2','V1','pageRecord',NULL,'FD2','VD2',NULL,4,4,NULL,NULL,NULL,NULL,0,'U');
-  INSERT INTO org_user VALUES ('U','yuan');
+  INSERT INTO org_user VALUES ('U','qaPilot');
   `);
   const addObject=(code:string)=>{
     const doc=code.startsWith('D');

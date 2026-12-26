@@ -4,8 +4,10 @@
 
 1. 用 `build_test_plan({suite:"smoke",action:"UnhVyDLx"})` 查动作，或 `build_test_plan({suite:"smoke",page:"newdocument",role:"drafter"})` 查页面。无需 `importId`。一个动作命中多个入口时再加 `page` 限定路由。检查 `smoke.path` 的前置顺序、角色与 `gaps`。
 2. 用户明确要求执行且环境、角色与机构已核实后，用 `test_task({command:{action:"start",planId}})`。若为 `NEEDS_BATCH`，按返回的标识调用 `test_task({command:{action:"batch",taskId,runId,role,steps:[{action:"runPlan"}]}})`。显式选 `native` 或检查 `previewer.html` 时改用下文原生观察，用例编号 `SMOKE`。
-3. 用 `get_test_progress({runId,waitFor:"settled"})` 等结果，`get_test_report({runId})` 取报告。查库复用前置，打开入口、检查控件并按机构回查数据。缺样本按 `smoke.path` 准备，不自动建单。页面通过不代表保存或提交已通过；指定动作还须观察到本站本轮成功请求。需要写入才触发的动作改走有对应授权、回执和断言的业务用例。
+3. 用 `get_test_progress({runId,waitFor:"settled"})` 等结果，`get_test_report({runId})` 取报告。查库复用前置，打开入口、检查控件并按机构回查数据。页面通过不代表保存或提交已通过；指定动作还须观察到本站本轮成功请求。需要写入才触发的动作改走有对应授权、回执和断言的业务用例。
 4. 失败时把 `smoke.failure` 中的页面报错、失败请求、截图路径、动作草稿与发布状态、相关表及 `smoke.db` 交给 `/gxp-lowcode-debug`。修复后重新规划同一目标；测试不代替编排修改或发布授权。
+
+默认快测只复用数据。若本次明确授权创建并审批测试用变更，规划时用 `build_test_plan({suite:"smoke",page:"newdocument",autoSeed:true})`，先看 `smoke.seedPlan.upstream` 和 `writes`。缺合格明细时由服务按 T01 创建受控主记录、两条页记录并审批；只有按本批明细主键核库通过才打开新增页。`smoke.seed` 给出复用、创建、签名槽数、阶段耗时及阻塞证据。原生模式不接受此选项。
 
 ## 单版交接的两个样板
 

@@ -4,7 +4,8 @@ import { prepare } from '../engine/planner.js';
 import type { Assignment, Source } from './planner.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { Store } from '../storage/index.js';
-import type { LearningScope } from '../map/learning.js';
+import { Learning, registryKey, type LearningScope } from '../map/learning.js';
+import { menuEntry } from '../map/menu.js';
 import type { TableBinding } from '../adapters/task-table.js';
 
 const choices:Record<string,string>={
@@ -57,20 +58,26 @@ type Navigation={menus:Record<string,string>;tables:Record<string,TableBinding>}
 /** Keep dynamic menu and table hints local until an independent workflow receipt passes. */
 export function navigation(store:Store,scope:LearningScope,driver:BrowserDriver,components:Settings['browser']['components'],
   hit:()=>void){
-  const {environment,origin,projectId,appId,orgId,role,publications}=scope;
-  const id=JSON.stringify([environment,origin,projectId,appId,orgId,role,publications.map(p=>[p.code,p.refId,p.designId])]);
-  const learned=store.find<Navigation>('verified-navigation',id)??{menus:{},tables:{}};
+  const {role}=scope;
+  const id=registryKey(scope);
+  const learned=(id?store.find<Navigation>('verified-navigation',id):undefined)??{menus:{},tables:{}};
+  const learner=new Learning(store);
+  const paths=new Map<string,()=>void>();
   const discovered:Navigation={menus:{},tables:{}};
   const fixed=new Set(Object.keys(components).filter(name=>components[name].taskColumns&&
     (name!=='completedTasks'||components[name].taskColumns!.result)));
   return {
     async open(page:string){
-      const label=learned.menus[page]??menus[page];
-      const actual=await driver.openMenu(role,page,label);
-      if(learned.menus[page]===actual)hit();
-      discovered.menus[page]=actual;
+      const module=menuEntry(page)?.module??(scope.branchId.startsWith('E')?'rms':'dms');
+      const label=menus[page]??menuEntry(page,module)?.title;
+      const cache=learner.menu(scope,module,page,hit);
+      const actual=await driver.openMenu(role,page,label,module,cache&&{
+        ...cache,save:path=>paths.set(page,()=>cache.save(path)),
+        invalidate:()=>{paths.delete(page);cache.invalidate()}
+      });
+      if(label&&actual===label)discovered.menus[page]=label;
     },
-    async read(name:string){
+    async read(name:string,search?:{taskId?:string;instanceId?:string}){
       if(!fixed.has(name)){
         const prior=discovered.tables[name]??learned.tables[name];
         const binding=await driver.taskBinding(role,name,prior);
@@ -78,10 +85,11 @@ export function navigation(store:Store,scope:LearningScope,driver:BrowserDriver,
         discovered.tables[name]=binding;
         components[name]={...components[name],taskColumns:binding.columns};
       }
-      return driver.readTasks(role,name);
+      return driver.readTasks(role,name,search);
     },
     save(){
-      if(Object.keys(discovered.menus).length||Object.keys(discovered.tables).length)
+      for(const confirm of paths.values())confirm();
+      if(id&&(Object.keys(discovered.menus).length||Object.keys(discovered.tables).length))
         store.put('verified-navigation',id,{menus:{...learned.menus,...discovered.menus},tables:{...learned.tables,...discovered.tables}});
     }
   };

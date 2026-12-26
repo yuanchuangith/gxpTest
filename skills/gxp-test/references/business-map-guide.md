@@ -8,7 +8,7 @@ B4.lineage 和 B5.reopen 分别用 `db:{template:"dmsB4Lineage",fileCode}`、`db
 
 ## 从页面或动作找前置
 
-用 `query_business_map` 传 `module` 和 `targetNodeId`、`page` 或 `action`。缺失时用 `build_business_map` 从 Look 发布元数据补齐。地图是导航线索，不替代本次发布证据或实际表结构。
+用 `query_business_map` 传 `module` 和 `targetNodeId`、`page` 或 `action`。例如 `{module:"rms",page:"recordApply"}` 对应 `dayinshenqing`。检查 `target.menu` 和 `flowOrder`；页面元数据缺失时用 `build_business_map` 补充 Look 发布信息。统一菜单索引提供路径、页面容器和按钮。执行器按身份、机构与发布版缓存验证过的路径、控件；定位失效时重新识别。独立文本合并用 `fillBatch`，联动、选择和提交以实际回执或页面状态分隔。
 
 | 节点 | 入口 / 线索 |
 |---|---|
@@ -17,9 +17,18 @@ B4.lineage 和 B5.reopen 分别用 `db:{template:"dmsB4Lineage",fileCode}`、`db
 | `dms.doc_change_new` → `dms.doc_new` → `dms.doc_revision` | 变更明细可引用 → 新增生效 → 修订 |
 | `dms.effective_template_record` | 模板正式版本；区分模板主表与来源受控文件 |
 | `dms.template_record_apply`、`dms.template_record_change` | 申请 `YzgsRgjI`、变更 `8W1RKB8A` |
-| `dms.doc_reissue`、`dms.record_issue_balance` | 补发 `iZGV7gXw`、已打印条码 `JaFYt0k2`、分发 `2JLjykso` |
+| `dms.doc_reissue`、`dms.file_print`、`dms.printed_codes`、`dms.file_issue` | 补发、打印、已打印条码 `yidayintiaoma`、文件发放 `wenjianfafang` |
+| `dms.file_recovery`、`dms.file_archive`、`dms.file_destroy` | 共用回收页 `wenjianhuishou`，按目标节点区分操作 |
+| `rms.application_config`、`rms.record_template`、`rms.record_apply` | 申请信息、记录模板、记录申请 |
+| `rms.record_review`、`rms.record_approval`、`rms.record_receive`、`rms.record_return` | 审核、审批、领用 `jilulingyong`、交回 `jilujiaohui` |
 
-`resolve_prerequisites` 从近端检查：`REUSED` 仍要核对本线样本、机构与版本；`AUTO_SEED` 是造数计划，需先确认写入；`MANUAL_NEEDED` 说明缺的样本，`ADMIN_GAP` 交由管理员处理。不要从多个候选的第一行推定本批对象。
+## 前置复用与自动造数
+
+`resolve_prerequisites({module:"dms",targetNodeId:"dms.doc_new"})` 从最近上游查起，查到合格明细就跳过更远的前置。`REUSED` 表示命中；`AUTO_SEED` 只说明可编排，`seed.planned` 不计作已完成。`MANUAL_NEEDED` 需准备指定样本，`ADMIN_GAP` 由管理员补配置。此工具只读。
+
+用户授权范围包括上游写入和审批时，在专用或半自动的 `build_test_plan` 中加 `autoSeed:true`。仅 `test_task` 执行阶段可创建。当前已标定的上游是 `dms.doc_change_new`：若机构配置就绪，调用 T01 通过页面建单并审批。保存、发起、审批都走[自动留痕](operations.md)，首签用当前测试号，双签限本泳道授权的另一号（如 `yuan1 ↔ yuan2`），每槽键入 `1`。按机构、本批明细 ID、类型及状态重新核库后，导出 `changeNewDetailId`、`newFileCode` 和 `changeNewFileCode`。不以同表另一条匹配记录顶替，原单及已绑定样本沿用原链。
+
+规划时看 `seed.recipes` 的角色、写入及 `gaps`。这些缺项只影响新建样本，不拦截已有合格数据的复用。执行后看 `reused`、`created`、`auditCount`（已确认的签名槽数）、`timings`（探测、造数、复核毫秒数）。每个上游在本次运行最多尝试一次，失败看 `blocked.nodeId`、脱敏截图与 `evidence`。回执未明时只查原批次，不用新计划重放。
 
 ## DMS/RMS 高频表键名速查
 

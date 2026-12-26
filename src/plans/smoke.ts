@@ -1,22 +1,26 @@
 import { randomUUID } from 'node:crypto';
+import { menuEntry } from '../map/menu.js';
 import type { Settings } from '../config.js';
 import type { SmokeFailure } from '../defect/smoke.js';
 import type { Plan } from '../engine/model.js';
 import type { BusinessMapEngine, PrerequisiteCheckResult } from '../map/resolver.js';
 import { Blocked, key } from '../types.js';
 import type { Host, PlanMode } from './scenario.js';
+import { seedTarget, type SeedTarget, type SeedSummary } from '../engine/seeder.js';
 
 export type SmokeTarget={
   module:string;page:string;nodeId:string;marker:string;role:string;title:string;
   tables:string[];path:Array<{nodeId:string;name:string}>;checkNode:string;
+  seedPlan?:SeedTarget;
 };
 export type SmokeResult={
   page:string;nodeId:string;path:SmokeTarget['path'];
   prerequisites?:Pick<PrerequisiteCheckResult,'nodeId'|'status'|'matchedRows'|'blockerHint'>[];
   db?:{table:string;passed:boolean;rowCount?:number};
   actionObserved?:boolean;failure?:SmokeFailure;
+  seed?:SeedSummary;
 };
-type Request={action?:string;page?:string;role?:string;host?:Host;executionMode?:PlanMode};
+type Request={action?:string;page?:string;role?:string;host?:Host;executionMode?:PlanMode;autoSeed?:boolean};
 
 // Only page markers and graph identifiers cross the planning boundary. Never
 // compile a menu script, SQL fragment or a seeder from discovered metadata.
@@ -25,6 +29,7 @@ export function planSmoke(config:Settings,maps:BusinessMapEngine,input:Request):
   const visual=page?.toLowerCase()==='previewer.html';
   const id=randomUUID();
   if(visual) {
+    if(input.autoSeed)throw new Blocked('原生预览不执行造数');
     const role=input.role??'drafter';
     if(!Object.hasOwn(config.browser.roles,role))throw new Blocked('未配置快测角色：'+role);
     const actions=action?[action]:[];
@@ -36,7 +41,7 @@ export function planSmoke(config:Settings,maps:BusinessMapEngine,input:Request):
   const matches=maps.listModules().flatMap(module=>{
     const map=maps.getMap(module);
     return Object.values(map.pages).flatMap(meta=>{
-      if(page&&meta.route!==page)return [];
+      if(page&&meta.route!==(menuEntry(page,module)?.route??page))return [];
       const nodes=Object.values(map.nodes).filter(n=>n.pageRoute===meta.route);
       const direct=action?nodes.filter(n=>n.actions.includes(action)):nodes;
       const primary=nodes.find(n=>n.id===meta.smoke?.nodeId);
@@ -67,12 +72,16 @@ export function planSmoke(config:Settings,maps:BusinessMapEngine,input:Request):
   if(!check?.table||check.mode!=='records'||!check.includeOrgScope)gaps.push('缺少机构内记录核对：'+checkNode);
   const tables=[...new Set([...node.tables,...(check?.table?[check.table]:[])])];
   const actions=focus?[focus]:[];
-  const configured=!!(config.navigation[meta.route]?.length||config.browser.pages[meta.route]);
+  const entry=menuEntry(meta.route,module);
+  const configured=[meta.route,...entry?.aliases??[]].some(key=>config.navigation[key]?.length||config.browser.pages[key]);
   const executionMode=input.executionMode??(configured||host==='cli'?'dedicated':'assisted');
   if(host==='cli'&&executionMode==='assisted')throw new Blocked('操作组需使用插件宿主');
-  const smoke={module,nodeId:node.id,role,page:meta.route,marker,checkNode,tables,path,title:meta.title||node.name};
+  if(input.autoSeed&&executionMode==='native')throw new Blocked('原生浏览器不执行无头造数');
+  const seedPlan=seedTarget(maps,module,node.id,!!input.autoSeed);
+  const writes=seedPlan.autoSeed?seedPlan.upstream.flatMap(n=>n.cases.map(id=>'按需造数并审批：'+n.nodeId+' / '+id)):[];
+  const smoke={module,nodeId:node.id,role,page:meta.route,marker,checkNode,tables,path,title:meta.title||node.name,seedPlan};
   return {id,createdAt:new Date().toISOString(),suite:'smoke',host,executionMode,action,actions,smoke,roles:[role],
-    writes:[],gaps,targets:[],needed:[],cases:[{id:'SMOKE',title:smoke.title+' · 入口与数据快测',role,actions,steps:[
+    writes,gaps,targets:[],needed:[],cases:[{id:'SMOKE',title:smoke.title+' · 入口与数据快测',role,actions,steps:[
       {action:'db',check:'smokePrerequisites'},{action:'open',component:meta.route},
       {action:'assertVisible',component:marker},{action:'db',check:'smokeVerify'}
     ]}]};

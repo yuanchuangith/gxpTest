@@ -23,6 +23,7 @@ const browserRole: z.ZodRawShape = legacy ? { role: key.optional() } : {};
 const runtimeOptions: z.ZodRawShape = legacy ? { ...browserRole, includeRuntime: z.boolean().optional() } : {};
 const plan = { suite:z.enum(suites), action:key.optional(), importId:id.optional(),
   page:key.optional().describe('smoke 业务地图路由'),role:key.optional().describe('smoke 测试角色'),
+  autoSeed:z.boolean().optional().describe('仅授权的专用或半自动快测、清单：缺前置时允许按地图创建并审批测试数据，默认仅复用'),
   itemIds:itemFilter.optional(),drafts:draftsSchema.optional(),
   executionMode:(host?checklistExecution:execution).optional(),parameters:scenarioSchema.optional() };
 const progress=nativeProgress.optional();
@@ -51,8 +52,8 @@ register('test_status', '检查宿主、会话与执行模式。detail:true 查�
 }, a => ({ op: 'doctor', ...a }));
 register('record_test_issue','登记测试问题，原生观察可附节点。不要写凭据。',{...addIssue,progress},
   ({progress,...a})=>({op:'issue',progress,issue:{kind:'add',...a}}));
-register('list_test_issues','按分类、状态、编号、批次或用例查询。默认排除脚本试错；category=script 或指定编号可查脚本。',listIssues,
-  a=>({op:'issue',issue:{kind:'list',...a}}));
+register('list_test_issues','按清单任务、分类、状态、编号、批次或用例查询，含最新诊断。默认排除脚本试错；category=script 或指定编号可查脚本。',
+  {...listIssues,taskId:id.optional()},({taskId,...a})=>({op:'issue',taskId,issue:{kind:'list',...a}}));
 register('update_test_issue','更正分类或追加分析、修复、复测记录。',{...updateIssue,progress},
   ({progress,...a})=>({op:'issue',progress,issue:{kind:'update',...a}}));
 
@@ -177,8 +178,8 @@ if (legacy) {
 
 }
 if(host){
-  register('open_test_browser','复用角色的专用 Chrome。默认只用本机已登记凭据登录一次。无凭据、验证码、MFA 或 OTP 留在原窗口交本人。禁止传递凭据。',
-    {role:key.default('drafter'),headless:z.boolean().optional().describe('true 后台，false 可见；省略按本机配置'),
+  register('open_test_browser','按测试身份复用专用 Chrome，默认真无头。缺凭据、验证码、MFA 或 OTP 时仅本人可显式用 headless:false、autoLogin:false 打开可见窗口。禁止传递凭据。',
+    {role:key.default('drafter'),headless:z.boolean().optional().describe('默认 true 静默运行，显式 false 供本人操作'),
       autoLogin:z.boolean().optional().describe('false 只复用已有登录或交本人登录')},a=>({op:'login',...a}));
   register('prepare_change_draft','仅试填空白文件变更明细并回读计时，不保存。',{},()=>({op:'draft'}));
 }
@@ -186,16 +187,21 @@ if(legacy||host){
   const run = { runId: id };
   register('start_test_run', '登记已规划的专用批次，返回范围、确认命令和实时页。仅本人在终端确认。', { planId: id }, a => ({ op: 'run', ...a }));
   register('control_test_run', '只操作指定批次，暂停、续跑或停止。', { ...run, command: z.enum(['pause', 'resume', 'cancel']) }, a => ({ op: a.command, runId: a.runId }));
-  register('get_test_failures', '读取失败、阻塞与未验证场景。', run, a => ({ op: 'failures', ...a }));
+  register('get_test_failures','用 taskId 或 runId 查看失败、阻塞与未验证场景及诊断文件。',
+    {runId:id.optional(),taskId:id.optional()},a=>{
+      if(!!a.runId===!!a.taskId)throw new Error('请指定一个 taskId 或 runId');
+      return {op:'failures',...a};
+    });
   register('rerun_failed_cases', '为失败项和必要前置建立新批次，需人工确认。', run, a => ({ op: 'rerun', ...a }));
 }
 if(host||legacy){
   if(host)register('test_task','明确要求执行测试时用 command={action:"start",planId} 启动隔离任务。'+
     'NEEDS_BATCH 时用 {action:"batch",taskId,runId,role,steps} 成组下发给常驻 Playwright；有预编排用 runPlan，待核回执用 recover。'+
-    '原生段按 nativeGuide 成组取证，bind、beforeWrite、receipt、finish。隔离业务页电子签名每槽自动键入 1，首签当前账号，第二签从 scope.dualSignAccounts 排除当前号。结果不明禁止重放。支持 next、pause、resume、cancel 和 retry。',
+    '需本人操作已绑定的业务标签时主动发送 {action:"handoff",taskId,runId,role}，告知本人打开 progressUrl 接管。收到 handoffs 或 await_user 必须等本人交还，不代点、不重放。'+
+    '原生段按 nativeGuide 成组取证，bind、beforeWrite、receipt、finish。隔离业务页电子签名每槽自动键入 1，首签当前账号，第二签从 scope.dualSignAccounts 排除当前号。结果不明禁止重放。支持 next、pause、resume、cancel 和 retry，retry 可传 actionCodes 增量复测。',
     {command:taskCommand},a=>({op:'task',...a}));
   const target={traceId:id.optional(),taskId:id.optional(),detail:z.boolean().optional(),runId:id.optional()};
-  register('get_test_progress','按清单 taskId、专用 runId 或原生 traceId 恢复进度。专用执行最多等待 45 秒，不轮询。',
+  register('get_test_progress','按清单 taskId、专用 runId 或原生 traceId 恢复进度。专用执行最多等待 45 秒；若 handoffs 非空，提示用户打断或需本人接管，等归还后继续。',
     {...target,waitFor:milestone.optional()},a=>({op:'status',...a}));
   register('get_test_report','获取本机 HTML/JSON 报告路径及性能摘要。',target,a=>{
     if(!a.runId&&!a.traceId&&!a.taskId)throw new Error('需要 taskId、runId 或 traceId');

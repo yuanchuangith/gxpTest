@@ -1,4 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
+import { accountKey, allowsSelfReview } from '../config.js';
+import { executionAborted } from '../storage/diagnostics.js';
 import { Blocked, type UiStep } from '../types.js';
 import type { Batch, Driver, WorkflowContext } from '../engine/model.js';
 
@@ -7,6 +9,9 @@ type Flow = Batch['config']['workflow']['change'];
 
 function identify(batch:Batch, cfg:Flow, task:Task) {
   if (!task.id || !task.node || !task.assignee) throw new Blocked('待办标识缺失');
+  const maker=batch.sessions.drafter?.identity;
+  if(batch.task&&maker&&accountKey(maker)===accountKey(task.assignee)&&!allowsSelfReview(batch.config.automation,task.assignee))
+    throw new Blocked('当前账号未获本节点自审授权：'+task.node);
   if(batch.task&&!Object.hasOwn(cfg.nodes,task.node))throw new Blocked('当前待办不在授权审批节点中：'+task.node);
   const node = Object.hasOwn(cfg.nodes,task.node)
     ? cfg.nodes[task.node]
@@ -24,7 +29,7 @@ async function receipt(ctx:WorkflowContext, instance:string, cfg:Flow, done:stri
   const p = batch.pending;
   if (!p?.taskId || p.instanceId!==instance || !p.node || p.returning!==!!step.returnAt ||
       (p.returning && p.role!==step.returnAt)) throw new Blocked('待核审批与本轮操作不一致');
-  const matches = (await driver.readTasks('drafter','completedTasks')).filter(t=>t.id===p.taskId);
+  const matches = (await driver.readTasks('drafter','completedTasks',{taskId:p.taskId,instanceId:instance})).filter(t=>t.id===p.taskId);
   if (!matches.length) return false;
   const expected = p.returning ? cfg.returnResult : cfg.approveResult;
   const row = matches[0];
@@ -33,6 +38,7 @@ async function receipt(ctx:WorkflowContext, instance:string, cfg:Flow, done:stri
     throw new Blocked('审批回执节点、处理人或结果不符，禁止重放');
   }
   await ctx.verifyTask?.({taskId:p.taskId,instanceId:instance,node:p.node,returning:p.returning},p.role);
+  if(executionAborted())return false;
   if(batch.plan.parameters){
     const verified=(batch.reviewedNodes??={})[instance]??=[];
     if(verified.includes(p.node))throw new Blocked('同一节点出现重复审批回执');
@@ -113,7 +119,7 @@ export async function advance(ctx:WorkflowContext) {
       delay=250;
     }
     if (completed) return verifyFinished(ctx,instance,done);
-    const tasks=await driver.readTasks('drafter','activeTasks');
+    const tasks=await driver.readTasks('drafter','activeTasks',{instanceId:instance});
     // Check all parallel tasks before opening even one to-do. Re-read the
     // entire instance after each decision, as a sibling task may be cancelled.
     if (new Set(tasks.map(t=>t.id)).size!==tasks.length) throw new Blocked('待办标识重复');

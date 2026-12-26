@@ -4,7 +4,8 @@ import type { Scope } from './catalog.js';
 import type { Reader } from './transport.js';
 
 const snakeCaseOrg = new Set([
-  'gxp_rms_template_record', 'gxp_rms_flow_template_record_apply',
+  'gxp_rms_template_record', 'gxp_rms_flow_template_record_apply', 'gxp_dms_sys_external_document_type',
+  'gxp_dms_external_document_details', 'gxp_dms_flow_external_document', 'gxp_rms_flow_template_record_change',
   'gxp_dms_print_supplement_record', 'gxp_dms_document_business_ext', 'gxp_dms_training_member'
 ]);
 
@@ -66,7 +67,6 @@ export function expectFields(row: ResultRow, expected:Values, label:string) {
 }
 
 export class Records {
-  private fields = new Map<string, Set<string>>();
   constructor(private reader: Reader, private scope: Scope, private org: string) {}
 
   // The A4 checks join the change, its owner and the engine's process history.
@@ -88,7 +88,7 @@ export class Records {
       JOIN org_user u ON u.user_id=m.creatorId AND u.user_account=%(account)s
       WHERE d.orgId=%(orgId)s AND d.isDeleted=0 AND m.isDeleted=0
         AND m.flow_status='completed' AND d.doc_change_status='pendingExecution'
-        AND d.review_type='fileAddition' AND d.is_form='Y' AND d.file_code LIKE %(prefix)s
+        AND d.pre_review_type='fileAddition' AND d.is_form='Y' AND d.file_code LIKE %(prefix)s
         AND (d.doc_id IS NULL OR d.doc_id='')
         AND ${ownership}
         AND (SELECT COUNT(*) FROM gxp_dms_form f
@@ -136,7 +136,7 @@ export class Records {
     // Discover by source structure only. Filtering the copies, flags, versions
     // or output documents here would silently skip a failed business assertion.
     const match=code!==undefined?'r.file_code=%(code)s':
-      `r.file_code LIKE %(prefix)s AND d.review_type='fileRevision'
+      `r.file_code LIKE %(prefix)s AND d.pre_review_type='fileRevision'
         AND EXISTS (SELECT 1 FROM gxp_dms_document original
           WHERE original.id=d.doc_id AND original.orgId=d.orgId AND original.isDeleted=0
             AND original.doc_type='mainDocument' AND original.file_code=d.file_code)
@@ -178,8 +178,7 @@ export class Records {
     const table=tables.form;
     const columns=['id','orgId','ref_id','delete_status','form_type','risk_level','form_code',
       'form_name','new_form_name','copy_ref_id','allow_extend_edit','creationTime','form_file_id','form_ver_id',...extra];
-    const fields=this.fields.get(table) ?? await schema(this.reader,table);
-    this.fields.set(table,fields);
+    const fields=await schema(this.reader,table);
     if (!['isDeleted',...columns].every(f=>fields.has(f))) throw new Blocked('子行缺少必要字段');
     const r=await this.reader.read('get_records',{
       table,columns,filters:[...filters({orgId:this.org,ref_id:parentId}),{field:'isDeleted',value:0,operator:'eq'}],
@@ -199,8 +198,7 @@ export class Records {
     if (!this.org || !Object.keys(keys).length || Object.values(required).some(v=>!v.trim())) {
       throw new Blocked(`${table} 缺少明确的业务键或机构`);
     }
-    const fields = this.fields.get(table) ?? await schema(this.reader, table);
-    this.fields.set(table,fields);
+    const fields = await schema(this.reader, table);
     const selected = [...new Set([...Object.keys(required), ...columns])];
     if (!['isDeleted',...selected].every(f=>fields.has(f))) throw new Blocked(`${table} 未核实所需字段`);
     const r = await this.reader.read('get_records',{

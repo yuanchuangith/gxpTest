@@ -17,11 +17,21 @@ npm run build
 | 现象 | 入口与验证 |
 |---|---|
 | Write 场景没有选中或范围过大 | [交接解析](src/importer/index.ts) → [场景映射和前置](src/plans/index.ts) → [计划预检](src/engine/planner.ts)。检查 [smoke](cases/smoke/dms-readonly.json)、[完整路径](cases/workflow/dms-full.json) 与 `tests/plans.test.ts` |
+| 静默登录、身份共用或安全重登异常 | [会话池](src/browser/session.ts)、[凭据绑定](src/credentials.ts)。检查 `tests/session-policy.test.ts`、`tests/credentials-autologin.test.ts`、`tests/host-login.test.ts` |
+| 并行时账号冲突、分支停滞或增量复测范围错误 | [账号租约与上下文](src/browser/pool.ts)、[依赖调度](src/acceptance/scheduler.ts)、[执行断点](src/acceptance/tasks.ts)。运行 `tests/pool.test.ts`、`tests/parallel-config.test.ts`、`tests/scheduler.test.ts` |
+| 点击后一直等、异常证据缺失 | [写回执](src/browser/receipt.ts)、[步骤超时与诊断](src/storage/diagnostics.ts)。运行 `tests/receipt-watch.test.ts`、`tests/diagnostics.test.ts` |
+| 并行核库混用机构或旧响应 | [Look 连接与元数据](src/integrations/transport.ts)、[作用域](src/integrations/index.ts)。运行 `tests/look-parallel.test.ts` |
+| 看板没有画面或认证阶段未隐藏 | [CDP 推流](src/browser/live.ts) → [本机订阅](src/daemon/progress.ts) → [看板面板](src/daemon/live-panel.ts)。运行 `tests/live.test.ts` |
+| Stop、人工输入或交还异常 | [控制权](src/browser/control.ts) → [输入](src/browser/input.ts) → [浏览器入口](src/browser/index.ts)。运行 `tests/tab-control.test.ts`、`tests/browser-input.test.ts`、`tests/viewer-control.test.ts`、`tests/assisted.test.ts` |
+| 菜单找不到、缓存未命中 | [菜单目录](modules/common/menu-map.json) → [路径与容器](src/browser/menu.ts) → [定位缓存](src/map/learning.ts)。运行 `tests/map-catalog.test.ts`、`tests/menu-navigation.test.ts` |
+| 前置样本缺失或导出键不符 | [前置解析](src/map/resolver.ts) → [按需造数](src/engine/seeder.ts) → [核库](src/integrations/records.ts)。运行 `tests/auto-seed-browser.test.ts` |
 | 新增明细打不开或填表慢 | [预填路径](src/engine/draft.ts) → [浏览器调度](src/browser/index.ts) → [批量填写](src/adapters/batch.ts)。用 `tests/browser-navigation.test.ts`、`tests/browser.test.ts` 定位 |
 | 审批中断、退回重提或识别错单 | [批次执行](src/engine/runner.ts) → [任务和回执](src/workflow/index.ts)。运行 `tests/workflow.test.ts` |
 | 页面值与正式记录不符 | [Look 连接与发布范围](src/integrations/index.ts)、[DMS 断言](src/integrations/dms.ts)。运行 `tests/look.test.ts` |
 
 ## 扩展一条业务路径
+
+专用用例确需人工选择时，在预期结果可见的等待步骤上写 `{"action":"wait","component":"selectedSample","handoff":true}`，将 `selectedSample` 替换为已标定的结果控件。执行器先通知本人接管，交还后重新核对原身份并实际等待该控件。不要把交接加到写操作、身份认证或原生步骤上。交接只让出指定标签的输入权，不改变业务权限、待核回执或任务归属。
 
 参数化流程从 [样板校准](docs/PILOTS.md) 开始。修改后按影响面运行 `npm test -- tests/pilots.test.ts tests/pilot-browser.test.ts tests/progress.test.ts tests/workflow.test.ts`。这些测试用本机临时 Chrome、SQLite 和回环站点，不接管用户窗口。修改宿主注册后重新构建并执行 `node scripts/check_hosts.mjs` 核对实际 stdio 工具表。
 
@@ -30,12 +40,18 @@ npm run build
 3. 检查计划展示了完整前置和写入范围。新增动作应覆盖匹配、无匹配、缺关键前提、识别错单等实际风险。真实写入按[任务授权](docs/ACCEPTANCE.md)或[手动批次确认](README.md#从计划到报告)执行，不可交叉续跑。
 4. 新增命令时同步 [CLI](src/cli/index.ts)、[MCP](src/mcp/index.ts) 和 [服务端输入及处理](src/daemon/service.ts)，更新[技能说明](skills/gxp-test/SKILL.md)。交互式批次确认仅保留在 CLI。
 
+[DMS](modules/dms/business-map.json) 和 [RMS](modules/rms/business-map.json) 节点用模块内 `requires` 引用上游；按已核实的页面、菜单路径和控件补图，不从路由猜 URL。Look 和现场发现只补元数据。新增造数能力必须在[规划器](src/engine/planner.ts)显式登记完整用例，并验证审批、[电子签名](skills/gxp-test/references/operations.md)、待核断点及按机构和主键唯一回读。现有入口仅 `dms.doc_change_new` → `runCase:T01`。
+
 清单由 [规划器](src/acceptance/planner.ts)和[任务调度器](src/acceptance/tasks.ts)管理。修改调度或原生回执时运行 `npm test -- tests/acceptance-task.test.ts`。同一表单、同一 frame 的独立文本输入才可合并。下拉联动、弹层、上传、预览及提交各自等待明确结果。比较 `draft` 的 `locateMs`、`fillMs`、`verifyMs`、`navigationAndChecksMs` 和 `totalMs` 时，注明是从工作台进入，还是沿用已打开的明细。
+
+新增分支按实际前置填写 `requires`；修改共享配置、字典或冻结状态的用例标 `serial:true`。只有明确可由一人独立完成的写入才能标 `dualSign:false`，该字段仅用于调度，不能关闭签名处理。每个分支用独立的变量、机构绑定、写前断点和回执，账号组一次取得、成组释放。普通进度最多每 200 ms 合并落库一次，待核写入、回执和终态立即保存。报告和台账由单个写入方汇总。
+
+为新步骤接入[无进展诊断](src/storage/diagnostics.ts)时，以实际步骤变化、请求完成或核对结果推进，不用定时轮询充当进度。硬超时后禁止迟到回调继续写入或重登。用本机回环页模拟挂起请求和认证页，检查[诊断包](docs/WORKFLOW.md#排查异常与超时)的脱敏和现场保留。
 
 ## 本机进程和断点
 
-CLI 与 MCP 通过[本机管道](src/daemon/pipe.ts)连接同一个常驻服务。修改服务后先处理未保存表单、确认没有批次运行，再 `stop`、构建、`start`。MCP 使用 stdio，诊断日志不要写到 stdout。
+CLI 与 MCP 通过[本机管道](src/daemon/pipe.ts)连接同一个常驻服务。修改服务后先处理未保存表单及待核回执、确认没有任务或批次运行，再 `stop`、构建、`start`。MCP 使用 stdio，诊断日志不要写到 stdout。
 
-默认运行目录为 `%LOCALAPPDATA%\GxpCpmTest`，可用 `CPMTEST_HOME` 隔离开发配置。`data\<environment>\runs.sqlite` 保存计划和断点，`reports\<environment>\<runId>` 保存 `index.html` 和 `report.json`。勿手改断点或提交账号资料、会话和业务证据。
+默认运行目录为 `%LOCALAPPDATA%\GxpCpmTest`，开发验证请将 `CPMTEST_HOME` 指向独立临时目录，不复用本人测试配置或会话。`data\<environment>\runs.sqlite` 保存计划和断点，`reports\<environment>\<runId>` 保存 `index.html` 和 `report.json`。勿手改断点或提交账号资料、会话和业务证据。
 
 运行中的批次可用 `pause --run-id` 或 `cancel --run-id` 请求在安全边界暂停或停止。`resume --run-id` 仅用于原配置下可安全续跑的暂停或阻塞；`rerun --failed --run-id` 会连同必要前置新建批次，须重新确认。写入结果不明时先查[恢复规则](docs/WORKFLOW.md)。

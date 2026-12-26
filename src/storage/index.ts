@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Blocked } from '../types.js';
 export class Store {
   private db:DatabaseSync;
+  private pending=new Map<string,{timer:NodeJS.Timeout;kind:string;id:string;value:unknown}>();
   constructor(folder:string) {
     mkdirSync(folder,{recursive:true});
     this.db = new DatabaseSync(path.join(folder,'runs.sqlite'));
@@ -13,7 +14,21 @@ export class Store {
       PRIMARY KEY(kind,id));`);
   }
   put(kind:string,id:string,value:unknown){
+    // A synchronous checkpoint supersedes every earlier progress event for this key.
+    const key=kind+'\0'+id;
+    const previous=this.pending.get(key);
+    if(previous){clearTimeout(previous.timer);this.pending.delete(key)}
     this.db.prepare('INSERT OR REPLACE INTO documents VALUES(?,?,?,?)').run(kind,id,Date.now(),JSON.stringify(value));
+  }
+  progress(kind:string,id:string,value:unknown){
+    const key=kind+'\0'+id;
+    const previous=this.pending.get(key);
+    if(previous){previous.value=value;return}
+    const timer=setTimeout(()=>{
+      const latest=this.pending.get(key);
+      if(latest)this.put(kind,id,latest.value);
+    },200);
+    this.pending.set(key,{kind,id,value,timer});
   }
   find<T>(kind:string,id?:string):T|undefined {
     const row=id?this.db.prepare('SELECT body FROM documents WHERE kind=? AND id=?').get(kind,id)
@@ -40,5 +55,8 @@ export class Store {
     return this.db.prepare("SELECT body FROM documents WHERE kind='run' AND json_extract(body,'$.status') IN ('RUNNING','PAUSING','STOPPING')").all()
       .map(row=>JSON.parse(String(row.body)) as T);
   }
-  close(){this.db.close()}
+  close(){
+    for(const {kind,id,value} of this.pending.values())this.put(kind,id,value);
+    this.db.close();
+  }
 }

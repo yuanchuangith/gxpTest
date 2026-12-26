@@ -3,9 +3,10 @@ import { setTimeout as wait } from 'node:timers/promises';
 import type { Frame, Locator, Page } from 'playwright';
 import { errors } from 'playwright';
 import { Blocked, type BrowserOptions, type UiStep } from '../types.js';
-import { assertAccountAllowed, filterAllowedAccounts, type AccountPolicy } from '../config.js';
+import { accountKey, assertAccountAllowed, filterAllowedAccounts, type AccountPolicy } from '../config.js';
 import { one, quoted } from './dom.js';
 import { confirmAudit, defaultDualSignAccounts, readAudit, type AuditState } from './native-ui.js';
+import { watchReceipt, type ReceiptWatch } from '../browser/receipt.js';
 
 type Control=BrowserOptions['components'][string];
 type Verify=()=>Promise<void>;
@@ -21,9 +22,11 @@ const modals='.ant-modal:visible,.layui-layer:visible,[role=dialog]:visible:not(
 
 async function settle(probe:()=>Promise<boolean>,timeout:number,reason:string) {
   const until=Date.now()+timeout;
+  let delay=15;
   do{
     if(await probe())return;
-    await wait(45);
+    await wait(Math.max(0,Math.min(delay,until-Date.now())));
+    delay=Math.min(60,delay*2);
   }while(Date.now()<until);
   throw new Blocked(reason);
 }
@@ -154,7 +157,7 @@ export async function tableAction(frame:Frame,target:Locator,spec:Control,step:U
 export type Audit={identity:{accountId:string;displayName?:string};value:string;dualSignAccounts?:readonly string[];
   onConfirmed?:(slots:number)=>void};
 export function allowedDualSignAccounts(policy?:AccountPolicy) {
-  return filterAllowedAccounts(policy,policy?.dualSignAccounts??defaultDualSignAccounts);
+  return filterAllowedAccounts(policy,policy?.dualSignAccounts??defaultDualSignAccounts).filter(id=>accountKey(id)!=='yuan');
 }
 export function auditRoles(sessions:Record<string,{identity:string}>,policy?:AccountPolicy,value='1'):Map<string,Audit>{
   const dualSignAccounts=allowedDualSignAccounts(policy);
@@ -184,7 +187,8 @@ export async function auditPresent(page:Page,timeout=0,receipt?:Locator):Promise
 
 /** Count slots, not windows: one double dialog and two consecutive single dialogs both use the two slots. */
 export async function handleAudit(page:Page,activity:string|undefined,audit:Audit,timeout:number,verify:Verify,
-  origin:(url:string)=>void,receipt?:Locator) {
+  origin:(url:string)=>void,receipt?:Locator,external?:ReceiptWatch) {
+  const watch=external??await watchReceipt(page,origin);
   const {identity:{accountId},value,dualSignAccounts:pool=defaultDualSignAccounts}=audit;
   const locate=async()=>{
     const matches=[];
@@ -204,7 +208,7 @@ export async function handleAudit(page:Page,activity:string|undefined,audit:Audi
       let target:Awaited<ReturnType<typeof locate>>;
       let matchedState:AuditState|undefined;
       await settle(async()=>{
-        target=await locate();
+        target=await watch.wait(locate());
         if(!target)return false;
         const state=await target.panel.evaluate(readAudit,{accountId,pool,second});
         if(state.state==='authentication')throw new Blocked('登录、验证码或 MFA 需要本人完成');
@@ -225,24 +229,27 @@ export async function handleAudit(page:Page,activity:string|undefined,audit:Audi
       // A fresh modal can replace its predecessor in the very same render. Wait for
       // the original DOM node, not a locator which would re-resolve to the new one.
       const original=await panel.elementHandle({timeout});
+      const pending=receipt&&!await receipt.first().isVisible()?receipt:undefined;
       try{
         const slots=await confirmAudit(panel,accountId,{value,pool,second,timeout,preflight:matchedState,
           messages:frame.locator('[role=alert],.ant-form-item-explain-error,.ant-message-error,.layui-layer-msg,.error'),
-          waitClosed:()=>original.waitForElementState('hidden',{timeout}),
+          waitClosed:()=>watch.wait(original.waitForElementState('hidden',{timeout})),
           verify:async()=>{
             const current=await locate();
             if(!current||current.frame!==frame||!await original.isVisible())
               throw new Blocked('审计弹窗已变化，未确认');
             await verify();
+            watch.beginSignature();
           }});
         used+=slots;
         audit.onConfirmed?.(slots);
       }finally{await original.dispose()}
-      if(!await auditPresent(page,Math.min(timeout,500),receipt))return;
+      const next=await watch.nextDialog(auditPresent(page,Math.min(timeout,500),pending));
+      if(!next&&!await auditPresent(page))return;
     }
     throw new Blocked('超出双签轮次，保留现场核对');
   }catch(error){
     if(error instanceof Blocked)throw error;
     throw new Blocked('审计留痕未取得唯一回执，请核对现场，禁止重复确认');
-  }
+  }finally{if(!external)await watch.close()}
 }
