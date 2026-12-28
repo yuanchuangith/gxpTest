@@ -37,6 +37,47 @@ it('多账号原子排队，不占部分租约、饿死双签或阻塞无冲突�
 });
 
 const dispose:Array<()=>Promise<void>|void>=[];
+
+it('全局并发额度、原单键和独占操作按到达顺序生效；不同原单可并行',async()=>{
+  const pool=new AccountLeasePool({allowedAccounts:['a','b','c','d'],parallel:{maxConcurrency:2,lanes:[]}});
+  const first=await pool.acquire(['a'],'task-1',undefined,{keys:['record']});
+  const same=pool.acquire(['b'],'task-2',undefined,{keys:['record']});
+  const other=await pool.acquire(['c'],'smoke');
+  const fourth=pool.acquire(['d'],'task-4');
+  expect(pool.queue()).toEqual([{id:'task-2',blockedBy:'task-1',reason:'等待原单或待办'},
+    {id:'task-4',reason:'等待并发名额'}]);
+  const exclusive=pool.acquire(['c'],'settings',undefined,{exclusive:true});
+  const late=pool.acquire(['a'],'late');
+  first();
+  const second=await same;
+  other();
+  const four=await fourth;
+  expect(pool.snapshot().waiting.map(q=>q.owner)).toEqual(['settings','late']);
+  second();four();
+  const release=await exclusive;
+  expect(pool.snapshot().held).toEqual([{account:'c',owner:'settings'}]);
+  expect(pool.queue()[0]).toMatchObject({id:'late',blockedBy:'settings',reason:'等待独占操作'});
+  release();
+  (await late)();
+  expect(pool.snapshot()).toEqual({held:[],waiting:[]});
+});
+
+it('打开表单后才出现的单号和待办须同时认领，原回执返回后到分支结束仍互斥',async()=>{
+  const pool=new AccountLeasePool();
+  const done=await pool.acquire(['yuan1'],'a');
+  const release=await pool.acquire(['yuan3'],'b');
+  pool.claim('a',['record-1','todo-1']);
+  pool.claim('a',['todo-1']);
+  expect(()=>pool.claim('b',['record-2','todo-1'])).toThrow('保留现场');
+  pool.claim('a',['record-2']);
+  const next=pool.acquire(['yuan4'],'c',undefined,{keys:['record-1']});
+  expect(pool.queue()).toEqual([{id:'c',blockedBy:'a',reason:'等待原单或待办'}]);
+  done();
+  (await next)();
+  pool.claim('b',['todo-1']);
+  release();
+  expect(()=>pool.claim('b',['record-1'])).toThrow('未持有');
+});
 afterEach(async()=>{
   for(const close of dispose.splice(0).reverse())await close();
   vi.restoreAllMocks();vi.unstubAllEnvs();
@@ -107,6 +148,19 @@ async function open(driver:BrowserDriver,id:string){
   if(!page||page==='hidden')throw new Error('未取得当前泳道的专用页');
   return page;
 }
+
+it('只读节点核对不能在会话失效时续登，旧画面隐藏且不影响其他泳道',async()=>{
+  const {fresh,left,right,logins}=await fixture();
+  const root=fresh(),one=root.forLane(left),two=root.forLane(right);
+  const page=await open(one,'yuan1');
+  await page.evaluate(()=>{document.body.innerHTML='<input name="username"><input type="password">'});
+  await expect(one.withExistingSession(()=>one.forTask({},new Map()).session('drafter',true)))
+    .rejects.toThrow('只读核实');
+  expect(root.livePage('yuan1')).toBe('hidden');
+  expect(root.inventory()[0]).toMatchObject({account:'yuan1',stage:'manual'});
+  await open(two,'yuan2');
+  expect(logins).toEqual(['yuan1','yuan2']);
+},25000);
 
 it('预热只启动一个进程；真实账号隔离存储，重启从各自状态恢复且不再登录',async()=>{
   const {fresh,left,right,requests,logins,profileDir}=await fixture();

@@ -3,7 +3,7 @@ import type { BrowserDriver } from '../browser/index.js';
 import type { Batch, Look } from '../engine/model.js';
 import { verifyDms } from './dms.js';
 import type { Branch } from './contract.js';
-import type { Locator } from 'playwright';
+import type { WriteSignal } from '../adapters/business.js';
 
 /** T01 reuses the suite's operations. Do not advance past a click on the
  * strength of that click alone: each transition has its own independent proof. */
@@ -14,11 +14,10 @@ export async function changeWrite(driver:BrowserDriver,look:Look,b:Batch,role:st
   const assert=(test:UiStep)=>driver.execute(role,test);
   const id=step.component;
   let proof:()=>Promise<string>;
-  let signal:Locator|undefined;
+  let signal:WriteSignal|undefined;
   if(id==='addChangeDetail'||id==='addChangeChild'){
     const field=id==='addChangeDetail'?'changeType':'changeChildName';
-    if(await before(field)!==undefined)throw new Blocked('已有未关闭的变更明细');
-    signal=await driver.receiptSignal(role,field);
+    signal=await driver.changeDialog(role,field);
     proof=async()=>{
       await assert({action:'assertVisible',component:field});
       if(field==='changeChildName')await assert({action:'assertEmpty',component:field});
@@ -37,7 +36,10 @@ export async function changeWrite(driver:BrowserDriver,look:Look,b:Batch,role:st
   }else if(id==='saveChange'||id==='submitChange'){
     const component=id==='saveChange'?'changeRecordId':'submittedInstance';
     const prior=await before(component);
-    if(!prior)signal=await driver.receiptSignal(role,component,/\S/);
+    signal=async()=>{
+      const value=await before(component);
+      return !!value&&value!==prior;
+    };
     proof=async()=>{
       const value=await assert({action:'capture',component});
       if(!value||value===prior)throw new Blocked('未取得新的变更回执：'+component);
@@ -52,7 +54,8 @@ export async function changeWrite(driver:BrowserDriver,look:Look,b:Batch,role:st
   const start=Date.now();
   const detail=await proof();
   (b.metrics??={}).waitMs=(b.metrics.waitMs??0)+Date.now()-start;
-  (b.receipts??=[]).push({role,objectId,control:id,detail,at:new Date().toISOString()});
+  // The runner records savedRow only after its independent readback.
+  if(step.receipt!=='savedRow')(b.receipts??=[]).push({role,objectId,control:id,detail,at:new Date().toISOString()});
 }
 
 export async function recordSwitch(driver:BrowserDriver,b:Batch,branch:Branch,role:string,step:UiStep){

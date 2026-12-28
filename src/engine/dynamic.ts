@@ -10,6 +10,7 @@ import type { DbAssertionResult, LookClient } from '../integrations/index.js';
 import { interpolate } from '../integrations/assert.js';
 import type { BusinessMapEngine, PrerequisitePlan } from '../map/resolver.js';
 import { menuEntry } from '../map/menu.js';
+import { navigatePage } from '../browser/navigation.js';
 import type { DynamicCase, DynamicStep } from '../map/schema.js';
 import { AssertionFailure, Blocked, type UiStep } from '../types.js';
 import type { AccountLeasePool } from '../browser/pool.js';
@@ -412,23 +413,11 @@ async function executeDynamicStep(
       if (!target) throw new Blocked('navigate 缺少目标页面 route');
       const entry=menuEntry(target,module);
       const route=entry?.route??target;
-      const names=[target,route,...entry?.aliases??[]];
-      const navSteps = names.map(k=>config.navigation[k]).find(steps=>steps?.length);
-      if (navSteps?.length) {
-        for (const ns of navSteps) await driver.execute(role, ns);
-        return;
-      }
-      const direct=names.find(k=>config.browser.pages[k]);
-      if (direct) {
-        await driver.execute(role, { action: 'open', component: direct });
-        return;
-      }
-      const mapPage = mapEngine.getMap(module).pages[route];
-      if(entry||mapPage){
+      return navigatePage(driver,config,role,target,{module,mapped:async()=>{
+        const mapPage=mapEngine.getMap(module).pages[route];
+        if(!entry&&!mapPage)throw new Blocked('未在 navigation 或业务地图中找到页面入口：'+target);
         await driver.openMenu(role,route,entry?.title??mapPage.title,module);
-        return;
-      }
-      throw new Blocked(`未在 navigation 或业务地图中找到页面入口：${target}`);
+      }});
     }
 
     case 'fillBatch': {

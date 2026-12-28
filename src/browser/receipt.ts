@@ -1,6 +1,7 @@
-import type { Frame, JSHandle, Page, Request, Response } from 'playwright';
+import type { Frame, JSHandle, Locator, Page, Request, Response } from 'playwright';
 import { Blocked, type UiStep } from '../types.js';
 import { inspectResponse, redact, requestInfo } from './telemetry.js';
+import { fieldErrors, launchForm } from './validation.js';
 
 type OriginCheck=(url:string)=>void;
 type Effect=NonNullable<UiStep['write']>;
@@ -11,8 +12,8 @@ const operations:Record<Effect,RegExp>={
 
 // Runs in the page. Re-reading matching text alone would count a previous
 // request's toast. Track visible elements and text changes, not a time cutoff.
-function observeMessages(){
-  const fail='.ant-message-error,.ant-notification-notice-error';
+function observeMessages(validation:string){
+  const fail='.ant-message-error,.ant-notification-notice-error'+(validation?','+validation:'');
   const success='.ant-message-success,.ant-notification-notice-success';
   const messages=fail+','+success;
   const labels:Record<string,Effect>={
@@ -26,7 +27,7 @@ function observeMessages(){
   function inspect(initial=false){
     const visible=new Map<Element,string>();
     for(const box of document.querySelectorAll<HTMLElement>(messages)){
-      if(!box.getClientRects().length||getComputedStyle(box).visibility==='hidden')continue;
+      if(!box.getClientRects().length||getComputedStyle(box).visibility==='hidden'||box.closest('[aria-hidden=true]'))continue;
       const text=box.innerText.trim();
       if(!text)continue;
       visible.set(box,text);
@@ -42,7 +43,7 @@ function observeMessages(){
   inspect(true);
   const observer=new MutationObserver(()=>inspect());
   observer.observe(document,{childList:true,subtree:true,characterData:true,attributes:true,
-    attributeFilter:['class','hidden','style']});
+    attributeFilter:['class','hidden','style','aria-hidden']});
   return {
     error,
     nextSuccess(){
@@ -53,7 +54,7 @@ function observeMessages(){
   };
 }
 
-type WriteRequest={round:number;actionCode?:string;matched:boolean};
+type WriteRequest={round:number;actionCode?:string;matched:boolean;bound:boolean};
 type Json=Record<string,unknown>;
 const asObject=(v:unknown):Json=>v&&typeof v==='object'&&!Array.isArray(v)?v as Json:{};
 const hasId=(v:unknown)=>typeof v==='string'&&!!v.trim()||typeof v==='number'&&Number.isFinite(v);
@@ -75,6 +76,7 @@ function businessResult(body:unknown){
 export class ReceiptWatch {
   private readonly requests=new WeakMap<Request,WriteRequest>();
   private readonly observers=new Set<JSHandle<ReturnType<typeof observeMessages>>>();
+  private baseline?:JSHandle;
   private closed=false;
   private round=0;
   private failed?:Blocked;
@@ -82,6 +84,8 @@ export class ReceiptWatch {
   private readonly failure=new Promise<Blocked>(resolve=>{this.rejectWait=resolve});
   private accepted=false;
   private successToast=false;
+  private intermediate=false;
+  private confirming=false;
   private committed?:()=>void;
   private receipt?:Promise<void>;
 
@@ -94,7 +98,10 @@ export class ReceiptWatch {
   readonly observe=async(frame:Frame)=>{
     try{
       this.origin(frame.url());
-      const observer=await frame.evaluateHandle(observeMessages);
+      const owner=launchForm(this.step);
+      const form=owner?owner+' ':'';
+      const validation=this.step?.write==='submit'&&!this.step.rejection?form+':is('+fieldErrors+')':'';
+      const observer=await frame.evaluateHandle(observeMessages,validation);
       if(this.closed){await observer.evaluate(o=>o.close());await observer.dispose();return}
       this.observers.add(observer);
       void observer.evaluate(o=>o.error).then(message=>{
@@ -113,11 +120,25 @@ export class ReceiptWatch {
     }).catch(()=>this.observers.delete(observer));
   }
 
-  /** Start a fresh correlation window immediately before clicking 确认. */
-  beginSignature(){
+  /** An already visible readySelector (for example the previous row of a
+   * grid) is not this click's receipt. Keep the snapshot inside the page. */
+  async watchExisting(marker:Locator){
+    const before=await marker.first().evaluateHandle(el=>({el,text:el.textContent}));
+    this.baseline=before;
+    return ()=>marker.evaluateAll((nodes,prior)=>nodes.length===1&&
+      (nodes[0]!==prior.el||nodes[0].textContent!==prior.text),before);
+  }
+
+  beginWrite(){this.beginRound(false)}
+  beginSignature(){this.beginRound(true)}
+
+  /** Only requests started by this click may end its wait. The business
+   * button and each signature confirmation start separate rounds. */
+  private beginRound(confirming:boolean){
     if(this.failed)throw this.failed;
+    this.confirming=confirming;
     this.round++;
-    this.accepted=this.successToast=false;
+    this.accepted=this.successToast=this.intermediate=false;
     this.receipt=new Promise<void>(resolve=>{this.committed=resolve});
     for(const observer of this.observers)this.arm(observer);
   }
@@ -136,7 +157,7 @@ export class ReceiptWatch {
     const generic=/\/(?:write|commit)(?:\/|$)/i.test(pathname);
     if(!explicit&&!generic&&!actionCode&&!/\/(?:execute|action|signature|audit)(?:\/|$)/i.test(pathname))return;
     const signatureOnly=/\/(?:signature|sign|audit)(?:\/|$)/i.test(pathname);
-    this.requests.set(request,{round:this.round,actionCode,matched:!signatureOnly&&(explicit||generic||!!bound)});
+    this.requests.set(request,{round:this.round,actionCode,bound:!!bound,matched:!signatureOnly&&(explicit||generic||!!bound)});
   };
 
   private response=async(response:Response)=>{
@@ -150,7 +171,15 @@ export class ReceiptWatch {
     if(evidence.error){this.fail('写接口返回失败'+hint+'：'+evidence.error);return}
     if(!request.matched||status!==200||request.round!==this.round||!this.round)return;
     const {pending,committed}=businessResult(evidence.json);
-    if(pending)return;
+    if(pending){
+      this.intermediate=true;
+      this.accepted=false;
+      return;
+    }
+    // Before a signature, even a different save can complete on the same page.
+    if(!this.confirming&&!request.bound)return;
+    if(this.intermediate&&!committed)return;
+    this.intermediate=false;
     this.accepted=true;
     if(committed||this.successToast)this.committed?.();
   };
@@ -171,11 +200,14 @@ export class ReceiptWatch {
     return this.wait(this.receipt?Promise.race([probe,this.receipt.then(()=>false)]):probe);
   }
 
+  get awaitingCompletion(){return this.intermediate}
+
   async close(){
     this.closed=true;
     this.page.off('request',this.request);
     this.page.off('response',this.response);
     this.page.off('framenavigated',this.observe);
+    await this.baseline?.dispose();
     await Promise.allSettled([...this.observers].map(async handle=>{
       await handle.evaluate(o=>o.close());
       await handle.dispose();

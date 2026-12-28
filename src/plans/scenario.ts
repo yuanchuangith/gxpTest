@@ -68,6 +68,6 @@ export function sampleParams(suite:string, params?:Scenario) {
   return params;
 }
 
-export function routeFor(host:Host, suite:string, requested?:Execution):Execution {
-  return requested ?? (isPluginHost(host) && !sampleSuite(suite)?'native':'dedicated');
+export function routeFor(_host:Host, _suite:string, requested?:Execution):Execution {
+  return requested ?? 'dedicated';
 }

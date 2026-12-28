@@ -2,9 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Blocked, key } from '../types.js';
 import { prepare, coverage } from '../engine/planner.js';
-import { seedPreview, seedTarget, type SeedTarget } from '../engine/seeder.js';
+import { planDirect } from '../engine/direct-launch.js';
+import { chainTarget, seedPreview, seedRequirements, seedTarget, type SeedTarget } from '../engine/seeder.js';
+import { seedScopeSchema, type SeedScope } from '../engine/seed-contract.js';
+import { preflightSeeds, seedGoal, switchSeedInputs } from './seed-goals.js';
+import type { Dependency } from './causes.js';
+import { adaptivePlan } from './calibration.js';
+import { requiredCalibration } from '../workflow/calibration.js';
 import type { BusinessMapEngine } from '../map/resolver.js';
-import type { Settings } from '../config.js';
+import { accountKey, isAccountAllowed, parallelWarning, type Settings } from '../config.js';
 import type { ImportSet, Plan } from '../engine/model.js';
 import type { Ledger } from '../importer/acceptance.js';
 import { isPluginHost, type Host, type Execution } from '../plans/scenario.js';
@@ -18,21 +24,32 @@ export { checkAssertions, draftSchema, draftsSchema, type Draft, type Assertion 
 export const itemFilter = z.array(key).min(1).max(500);
 export type Assignment = {
   branch:Branch; mode:Execution|'assisted'|'report'; gaps:string[]; calibration:string[];
+  routeReason?:string;
   assertions:Assertion[];
+  blockedBy?:Dependency;
   itemIds?:string[]; aliasAssertions?:Record<string,Assertion[]>;
-  plan?:Plan; samplePlan?:Plan; seedTarget?:SeedTarget; seedInputs?:string[];
+  plan?:Plan; samplePlan?:Plan; seedTarget?:SeedTarget; seedInputs?:string[]; seedRoles?:string[];
 };
 export type Request = {
-  host:Host; executionMode?:Execution|'assisted'; itemIds?:string[]; drafts?:Draft[]; autoSeed?:boolean;
+  host:Host; executionMode?:Execution|'assisted'; itemIds?:string[]; drafts?:Draft[]; draftTests?:boolean; autoSeed?:boolean; seedScope?:SeedScope;
 };
 export type Source = ImportSet & {ledger:Ledger};
 export interface ChecklistPlan {
   id:string; importId:string; created:string; request:Request;
   items:Ledger['items']; jobs:Assignment[];
+  seedRecipes?:Awaited<ReturnType<typeof seedRequirements>>;
+  /** Internal plan snapshot; the original field name is retained for stored seed plans. */
+  seedSettings?:Settings;
+  parallelWarning?:string;
   coverage:ReturnType<typeof coverage> & {requirements:number; rules:number; items:number};
   traceability:ReturnType<typeof traceability>;
 }
 export const summaryIds = ['F1','F2','F3','F4'];
+// Older plans could choose native implicitly. Replanning on refresh must
+// preserve their binding without treating the stored mode as user consent.
+export function requiresNativeConsent(plan:ChecklistPlan,job:Assignment){
+  return job.mode==='native'&&plan.request.executionMode!=='native';
+}
 function summary(item:Ledger['items'][number]):Branch {
   return {id:item.id,itemId:item.id,title:item.title,role:'report',actions:[],rules:[],
     procedure:[],expect:'从当前任务已核实的分支报告汇总',writes:[],facts:{}};
@@ -64,10 +81,24 @@ function order(jobs:Assignment[]) {
 
 async function assign(config:Settings,data:Source,input:Request,branch:Branch,assertions:Assertion[],extraFacts=false) {
   const gaps:string[]=[];
-  const job:Assignment={branch,mode:'native',gaps,calibration:[],assertions};
+  const seededSwitch=branch.id==='B2.switch'&&!!input.seedScope;
+  if(seededSwitch){
+    // S01 is the sole producer of this branch's change. Never carry T01
+    // into the adaptive copy, where a second compilation could replay it.
+    if(!branch.cases||branch.cases.map(test=>test.id).join(',')!=='T01,T02,T03,T04')
+      throw new Blocked('B2 开关校验的变更来源或五次读数步骤已变化');
+    branch={...branch,cases:branch.cases.slice(1).map(test=>({...test,
+      dependsOn:test.dependsOn?.filter(id=>id!=='T01')}))};
+  }
+  const job:Assignment={branch,mode:input.executionMode==='native'?'native':'dedicated',gaps,calibration:[],assertions};
+  if(seededSwitch)job.seedInputs=[...switchSeedInputs];
   if(branch.role==='report'){job.mode='report';return job}
   const {ledger,rows}=data;
   if(branch.hold)return job;
+  const role=config.browser.roles[branch.role];
+  if(!role)gaps.push('缺少测试角色：'+branch.role);
+  else if(accountKey(role.identity)!=='@login'&&!isAccountAllowed(config.automation,role.identity))
+    gaps.push('测试角色账号已被策略排除：'+branch.role);
   if(!branch.actions.length)gaps.push('缺少可核对的发布动作');
   if(!branch.procedure.length || !branch.expect || !Object.keys(branch.facts).length)
     gaps.push('缺少操作、独立预期或取证字段');
@@ -75,36 +106,73 @@ async function assign(config:Settings,data:Source,input:Request,branch:Branch,as
   const actions=new Set([...branch.actions,...(branch.cases??[]).flatMap(c=>c.actions)]);
   const linked=rows.some(row=>actions.has(row.action));
   if(!linked && !branch.rules.length)gaps.push('无对应交接动作或独立验收规则');
-  if(input.executionMode==='native')return job;
-  const force=input.executionMode==='dedicated'||input.host==='cli';
-  // Device handoffs need their native protocol. A4 can also use its dedicated
-  // two-rejection proof, but cannot be emulated with dynamic UI steps.
-  if(!force&&rmsDeviceGuide(branch))return job;
-  if(!force&&branch.id!=='A4.children')job.mode='assisted';
+  if(input.executionMode==='native'){
+    if(!input.draftTests)for(const c of branch.cases??[])
+      if(c.id==='T01'&&c.steps.some(s=>s.action==='click'&&s.component==='saveChange'))planDirect(c,config);
+    return job;
+  }
+  const force=input.executionMode==='dedicated'||input.host==='cli'||branch.id==='A4.children'||branch.id==='B5.reopen';
+  if(rmsDeviceGuide(branch)){
+    gaps.push('设备取证需原生模式，请明确指定 executionMode:native');
+    return job;
+  }
+  if(!force)job.mode='assisted';
   if(!branch.cases?.length){
-    if(force)gaps.push('该分支需原生操作，未适配专用执行器');
+    if(force)gaps.push('未适配专用执行器：缺少可核验的整段操作');
     return job;
   }
   if(assertions.length||extraFacts){
-    if(force)gaps.push('补充观测字段需要原生取证');
+    if(force)gaps.push('补充观测字段需要原生取证，请明确指定 executionMode:native');
     return job;
   }
-  const request={suite:'acceptance',host:input.host,executionMode:'dedicated' as const};
+  const request={suite:'acceptance',host:input.host,executionMode:'dedicated' as const,draftTests:input.draftTests===true};
   const compile=async (cases:NonNullable<Branch['cases']>)=>{
     const plan=await prepare(config,request,data,undefined,cases);
+    if(seededSwitch)plan.gaps=plan.gaps.filter(g=>!switchSeedInputs.some(name=>g==='缺少测试参数：'+name));
     plan.actions=[...actions];
     return plan;
   };
+  // The chosen plan keeps the original fields for discovery after the
+  // browser identity and its organization have both been verified.
+  const mandatory=(plan:Plan)=>plan.gaps.filter(g=>!g.startsWith('缺少测试参数：')||
+    requiredCalibration(config,[g]).length);
   job.plan=await compile(branch.cases);
   if(branch.id==='A4.children'){
     const reuse=branch.cases.filter(c=>c.id!=='T01').map(c=>({...c,dependsOn:c.dependsOn?.filter(id=>id!=='T01')}));
     job.samplePlan=await compile(reuse);
+    if(!input.autoSeed||input.seedScope)
+      job.plan.gaps.push('未授权新建 T01 变更，仅可复用现有来源');
+    const reuseGaps=mandatory(job.samplePlan),createGaps=mandatory(job.plan);
+    if(reuseGaps.length&&createGaps.length){
+      gaps.push(...reuseGaps.map(g=>'复用待执行变更：'+g),
+        ...createGaps.map(g=>'新建待执行变更：'+g));
+    }
+    job.calibration=job.plan.gaps;
+    job.routeReason=gaps.length?'复用和新建来源均有缺口':createGaps.length
+      ?'两次漏选拦截须由专用步骤核实，仅复用同账号的独立变更'
+      :'优先复用同账号的独立变更，缺样时按授权新建 T01';
+    return job;
   }
   job.calibration=job.plan.gaps;
+  if(!force&&branch.id==='B2.switch'&&job.plan.gaps.length){
+    // Keep the assisted route for navigation or approval calibration.
+    const cfg=structuredClone(config);
+    try{
+      const adaptive=await adaptivePlan(cfg,job,data);
+      const hard=requiredCalibration(cfg,adaptive.gaps);
+      gaps.push(...hard.filter(g=>!gaps.includes(g)));
+      job.calibration=job.calibration.filter(g=>!hard.includes(g));
+    }catch(e){
+      if(!(e instanceof Blocked))throw e;
+      gaps.push(e.message);
+    }
+    return job;
+  }
   if(input.executionMode==='assisted'&&job.mode==='assisted')return job;
-  if(!job.plan.gaps.length || (job.samplePlan && !job.samplePlan.gaps.length) || force){
+  const hard=mandatory(job.plan);
+  if(!hard.length||force){
     job.mode='dedicated';
-    if(!job.samplePlan || job.samplePlan.gaps.length)gaps.push(...job.plan.gaps);
+    gaps.push(...hard.filter(g=>!gaps.includes(g)));
   }
   return job;
 }
@@ -119,8 +187,10 @@ function readiness(job:Assignment):keyof typeof emptyReadiness {
   if(!job.gaps.length)return 'ready';
   if(job.branch.role==='unmapped'||job.gaps.some(g=>g.startsWith('缺少操作')))return 'needsRecipe';
   if(job.gaps.some(g=>g.startsWith('缺少人工验收规则')))return 'needsRule';
-  if(job.gaps.some(g=>g.startsWith('缺少选定范围内的依赖')))return 'needsDependency';
-  if(job.gaps.some(g=>/主项|来源|原始条目|交接|主清单/.test(g)))return 'needsSource';
+  if(job.blockedBy||job.gaps.some(g=>g.startsWith('缺少选定范围内的依赖')))return 'needsDependency';
+  // A missing business sample on either A4 route is not a missing Write
+  // source. Retain its links to the original handoff and manual rules.
+  if(job.gaps.some(g=>!/^(复用|新建)待执行变更：/.test(g)&&/主项|来源|原始条目|交接|主清单/.test(g)))return 'needsSource';
   if(job.gaps.some(g=>g.includes('需原生')||g.includes('需要原生')))return 'needsNative';
   if(job.gaps.some(g=>/Look|缺少测试角色|未声明测试通知/.test(g)))return 'needsEnvironment';
   if(job.gaps.some(g=>/^缺少测试参数：.*(file|sample|source|fixture|document|recordId|version|code)/i.test(g)))return 'needsSample';
@@ -228,11 +298,15 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
   if(!isPluginHost(input.host)&&input.executionMode==='assisted')throw new Blocked('本机操作组仅适用于插件清单');
   if(input.autoSeed&&(!isPluginHost(input.host)||input.executionMode==='native'))
     throw new Blocked('仅插件的专用执行器或本机操作组可启用自动造数');
+  if(input.seedScope){
+    if(!input.autoSeed||!config.isolated||!maps)throw new Blocked('分阶段备样需要隔离环境、本机地图和显式 autoSeed 授权');
+    input={...input,seedScope:seedScopeSchema.parse(input.seedScope)};
+  }
   const {ledger}=data;
   const wanted=input.itemIds?new Set(input.itemIds):undefined;
   const items=ledger.items.filter(i=>!wanted||wanted.has(i.id));
   if(!items.length || (wanted && items.length!==wanted.size))throw new Blocked('指定主项不在清单中');
-  const catalog=[...await dmsBranches(),...await rmsBranches()];
+  const catalog=[...await dmsBranches(input.draftTests===true),...await rmsBranches()];
   const unique=new Set<string>();
   for(const b of catalog){
     if(unique.has(b.id)||!key.safeParse(b.id).success)throw new Blocked('分支编号重复或无效：'+b.id);
@@ -249,7 +323,7 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
     }
     const definitions=composed.get(item.id)??catalog.filter(b=>b.itemId===item.id);
     if(!definitions.length){
-      jobs.push({branch:{...summary(item),role:'unmapped',expect:''},mode:'native',gaps:['没有验证过的可组合操作'],
+      jobs.push({branch:{...summary(item),role:'unmapped',expect:''},mode:input.executionMode==='native'?'native':'dedicated',gaps:['没有验证过的可组合操作'],
         calibration:[],assertions:[]});
       continue;
     }
@@ -267,9 +341,11 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
         (!related ? '主项与本次交接没有关联动作' : undefined);
       const visual=isPluginHost(input.host)&&/previewer\.html|视觉排查|渲染排查|排版排查|版式复验|PDF\s*预览/i
         .test([item.title,branch.title,...branch.procedure].join(' '));
-      const request:Request=native?.has(b.id)||visual?{...input,executionMode:'native'}:input;
-      const job:Assignment=gap
-        ? {branch,mode:'native',gaps:[gap],calibration:[],assertions}
+      const request:Request=native?.has(b.id)?{...input,executionMode:'native'}:input;
+      const missing=gap??(visual&&!b.hold&&request.executionMode!=='native'
+        ?'版式观察需原生模式，请明确指定 executionMode:native':undefined);
+      const job:Assignment=missing
+        ? {branch,mode:request.executionMode==='native'?'native':'dedicated',gaps:[missing],calibration:[],assertions}
         : await assign(config,data,request,branch,assertions,extra);
       if(itemIds.length!==1||itemIds[0]!==branch.itemId)job.itemIds=itemIds;
       if(extra)job.aliasAssertions=aliasAssertions;
@@ -277,25 +353,52 @@ export async function buildChecklist(config:Settings,data:Source,input:Request,n
     }
   }
   const ordered=order(jobs);
-  if(maps&&isPluginHost(input.host)){
+  let seedRecipes:ChecklistPlan['seedRecipes'];
+  if(input.seedScope){
+    for(const job of ordered){
+      if(job.gaps.length||!['dedicated','assisted'].includes(job.mode))continue;
+      const goal=seedGoal(job.branch);
+      if(goal)job.seedTarget=chainTarget(job.branch.id,goal,input.seedScope);
+    }
+    seedRecipes=await seedRequirements(config,input.host,ordered.flatMap(j=>j.seedTarget?[j.seedTarget]:[]));
+    preflightSeeds(config,ordered,seedRecipes);
+  }else if(maps&&isPluginHost(input.host)){
     for(const job of ordered)attachSeed(job,maps,input.autoSeed===true);
   }
-  return {id:randomUUID(),importId:data.id,created:new Date().toISOString(),request:input,items,jobs:ordered,
+  for(const job of ordered){
+    job.routeReason??=job.branch.hold??job.gaps[0]??(job.mode==='native'
+      ?input.executionMode==='native'?'明确指定原生浏览器':'保留原生断点，需明确指定后续接'
+      :job.mode==='assisted'?'由专用浏览器执行本机操作组'
+      :job.mode==='report'?'只汇总分支结果':'专用浏览器执行已标定步骤');
+  }
+  return {id:randomUUID(),importId:data.id,created:new Date().toISOString(),request:input,items,jobs:ordered,seedRecipes,
+    seedSettings:structuredClone(config),parallelWarning:parallelWarning(config),
     traceability:traceability(data,items,ordered),
     coverage:{...coverage(data.rows),requirements:ledger.requirements.length,rules:Object.keys(ledger.rules).length,items:ledger.items.length}};
 }
 
 export function planSummary(p:ChecklistPlan,detail=false) {
   const jobs=p.jobs;
-  const seedTargets=jobs.flatMap(j=>j.seedTarget&&!j.gaps.length?[{branchId:j.branch.id,...j.seedTarget}]:[]);
+  const recipes=p.seedRecipes?.map(recipe=>p.seedSettings?{
+    ...recipe,gaps:requiredCalibration(p.seedSettings,recipe.gaps)
+  }:recipe);
+  const warnings=[...new Set([
+    ...jobs.flatMap(j=>[...j.plan?.warnings??[],...j.samplePlan?.warnings??[]]),
+    ...recipes?.flatMap(r=>r.allowed===false?[]:r.warnings??[])??[]
+  ])];
+  const seedTargets=jobs.flatMap(j=>j.seedTarget?[{branchId:j.branch.id,...j.seedTarget,
+    ...(j.gaps.length?{blocked:true}:{})}]:[]);
   const modes=Object.fromEntries(['dedicated','assisted','native','report'].map(m=>[m,jobs.filter(j=>j.mode===m&&!j.gaps.length&&!j.branch.hold).length]));
-  const gaps=jobs.filter(j=>j.gaps.length).map(j=>({id:j.branch.id,gaps:j.gaps}));
+  const gaps=jobs.filter(j=>j.gaps.length).map(j=>({id:j.branch.id,gaps:j.gaps,blockedBy:j.blockedBy}));
   const {byItem,...summary}=p.traceability;
-  return {planId:p.id,suite:'acceptance',host:p.request.host,selected:p.items.length,
-    autoSeed:p.request.autoSeed===true,seedTargets,seed:seedPreview(seedTargets),
+  return {planId:p.id,suite:'acceptance',host:p.request.host,selected:p.items.length,parallelWarning:p.parallelWarning,
+    draftTests:p.request.draftTests===true,omittedDraftChecks:jobs.flatMap(({branch:b})=>
+      (b.omittedDraftChecks??[]).map(check=>b.id+'：'+check)),
+    autoSeed:p.request.autoSeed===true,seedScope:p.request.seedScope,seedTargets,
+    warnings,seed:{...seedPreview(seedTargets.filter(t=>!t.blocked)),recipes},
     traceability:detail?{...summary,byItem}:summary,
     branches:jobs.length,coverage:p.coverage,modes,gaps,held:jobs.filter(j=>j.branch.hold).map(j=>j.branch.id),
     calibration:[...new Set(jobs.flatMap(j=>j.calibration))],
-    ...(detail?{jobs:jobs.map(({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget})=>
-      ({branch,mode,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget}))}:{})};
+    ...(detail?{jobs:jobs.map(({branch,plan,mode,routeReason,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget})=>
+      ({branch:plan?{...branch,cases:plan.cases}:branch,mode,routeReason,gaps,assertions,calibration,itemIds,aliasAssertions,seedTarget}))}:{})};
 }

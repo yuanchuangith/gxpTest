@@ -2,30 +2,45 @@ import { Blocked, type TestCase, type UiStep, type FlowStep, type Imported } fro
 import type { Settings } from '../config.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { DiagnosticRef } from '../storage/diagnostics.js';
-import type { LookClient } from '../integrations/index.js';
+import type { LookClient, PublicationRefresh } from '../integrations/index.js';
 import type { Scenario, Host, PlanMode } from '../plans/scenario.js';
 import type { SmokeTarget, SmokeResult } from '../plans/smoke.js';
 import type { Ledger } from '../importer/acceptance.js';
+import type { EditBinding } from './seed-contract.js';
 
 export type Driver=Pick<BrowserDriver,'execute'|'screenshot'|'session'|'readTasks'|'executeBatch'> &
-  Partial<Pick<BrowserDriver,'diagnosticPage'|'abortLane'|'requestHuman'|'waitForHandback'>>;
-export type Approval={taskId:string;instanceId:string;node:string;returning:boolean};
-export type Look=Pick<LookClient,'verifyPublication'|'check'|'verifyScope'> & Partial<Pick<LookClient,'assertDb'>>;
+  Partial<Pick<BrowserDriver,'diagnosticPage'|'abortLane'|'requestHuman'|'waitForHandback'|'readChoices'|'assertClean'|
+    'flowMembers'|'flowTask'|'prepareChange'|'checkSubmit'|'bindEdit'|'assertEdit'|'releaseEdit'>>;
+export type Approval={taskId:string;instanceId:string;node:string;returning:boolean;taskKey?:string};
+export type Look=Pick<LookClient,'verifyPublication'|'check'|'verifyScope'> &
+  Partial<Pick<LookClient,'assertDb'|'readRaw'|'getOrgId'|'currentScope'>>;
 export type Verdict='PASSED'|'FAILED'|'BLOCKED'|'UNVERIFIED'|'SKIPPED';
 export type Vars=Record<string,string>;
 export interface CaseResult {id:string;title:string;status:Verdict;step:number;message?:string;screenshot?:string;durationMs:number;issueId?:string;diagnostic?:DiagnosticRef}
 export interface Plan {
+ draftTests?:boolean;
+ omittedDraftChecks?:string[];
  host?:Host;executionMode?:PlanMode;parameters?:Scenario;
+ nativeRequested?:boolean;
  smoke?:SmokeTarget;
  id:string;suite:string;action?:string;createdAt:string;cases:TestCase[];actions:string[];
  importId?:string;needed:string[];roles:string[];writes:string[];gaps:string[]; targets:unknown[];
+ warnings?:string[];
+ discover?:string[];
+ parameterEvidence?:import('../workflow/parameters.js').ParameterEvidence[];
 }
 export interface Batch {
+ editStage?:Exclude<EditBinding['stage'],'S01'>;
+ edit?:EditBinding;
+ matrixCheckpoint?:{step:number;recordId:string;detailId:string;assessmentRows:number};
  lane?:string;
  prefix?:string;
  diagnostic?:DiagnosticRef;
  smoke?:SmokeResult;
  task?:{id:string;branchId:string};
+ // Only populated by the seed coordinator after re-verifying the parent.
+ seedInputs?:Readonly<Vars>;
+ seedParameters?:Pick<import('./seeder.js').SeedSummary,'parameterEvidence'|'warnings'>;
  switchStates?:Array<{type:string;flag:string;visible:boolean}>;
  receipts?:Array<{at:string;control:string;objectId:string;detail:string;role:string}>;
  automaticPilot?:boolean;
@@ -40,12 +55,12 @@ export interface Batch {
  caseIndex:number;stepIndex:number;results:CaseResult[];events:Event[];vars:Vars;
  sessions:Record<string,Identity>;publication:unknown;message?:string;
  issueId?:string;
- pending?:{label:string;role:string;objectId?:string;control?:string}&Partial<Approval>;
+ pending?:{label:string;role:string;objectId?:string;control?:string;assessmentRows?:number}&Partial<Approval>;
  returned?:Record<string,string>;
  tasks:Record<string,string[]>; workflowStarted?:number;
 }
 export interface Identity {identity:string;orgName:string;orgId?:string}
-export interface Event {at:string;caseId:string;step:number;name:string;role:string;ms:number;outcome:string}
+export interface Event {at:string;caseId:string;step:number;name:string;role:string;ms:number;outcome:string;publicationRefreshed?:PublicationRefresh}
 export interface ImportSet {id:string;rows:Imported[];ledger?:Ledger}
 export type WorkflowContext={
  driver:Driver; batch:Batch; step:FlowStep; save:()=>void; interrupted:()=>boolean;
@@ -61,6 +76,8 @@ export function render(s:string,vars:Vars):string{
 }
 export function resolveStep(step:UiStep,vars:Vars):UiStep{
   return {...step,value:step.value===undefined?undefined:render(step.value,vars),
+    ...(step.version===undefined?{}:{version:render(step.version,vars)}),
+    ...(step.recordName===undefined?{}:{recordName:render(step.recordName,vars)}),
     ...(step.rejection?{rejection:{...step.rejection,contains:step.rejection.contains.map(text=>render(text,vars))}}:{}),
     guards:step.guards?.map(g=>({...g,value:render(g.value,vars)}))};
 }

@@ -10,7 +10,7 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const temp=mkdtempSync(join(tmpdir(),'cpmtest-contract-'));
-const env={...getDefaultEnvironment(),CPMTEST_HOME:temp};
+const env={...getDefaultEnvironment(),CPMTEST_HOME:temp,VITEST:'true'};
 // A detailed status must exercise the installed policy without connecting to Look or a real vault.
 const config=JSON.parse(readFileSync(join(root,'config/environments.example.json'),'utf8'));
 config.look.root=join(temp,'offline-look');
@@ -60,6 +60,8 @@ async function checkChecklist(host,call){
     [host,'PLANNED',1,1,1,[]]);
   assert.match(plan.progressUrl,/^http:\/\/127\.0\.0\.1:\d+\/progress\//);
   const progress=await call('get_test_progress',{taskId});
+  assert.equal((await call('get_test_progress',{planId})).progressUrl,plan.progressUrl);
+  await assert.rejects(call('open_test_browser',{planId,role:'drafter'}),/不能为该角色单独打开/);
   const report=await call('get_test_report',{taskId});
   assert.deepEqual((await call('get_test_failures',{taskId})).failures,[]);
   assert.deepEqual(await call('list_test_issues',{taskId}),[]);
@@ -79,6 +81,13 @@ async function checkChecklist(host,call){
     const dynamic=await call('build_test_plan',{suite:'acceptance',importId:imported.importId,itemIds:['B8'],...mode});
     assert.deepEqual([dynamic.host,dynamic.status,dynamic.modes.assisted,dynamic.gaps],[host,'PLANNED',1,[]]);
   }
+  const grant={stages:['S01','S02'],maxCreates:2};
+  const scoped={suite:'acceptance',importId:imported.importId,itemIds:['B8'],autoSeed:true,seedScope:grant};
+  const scopedPlan=await call('build_test_plan',scoped);
+  assert.deepEqual(scopedPlan.seedScope,grant);
+  assert.deepEqual(scopedPlan.seedTargets,[]); // B8 checks an existing row.
+  await assert.rejects(call('build_test_plan',{...scoped,autoSeed:false}),/autoSeed/);
+  await assert.rejects(call('build_test_plan',{...scoped,executionMode:'native'}),/专用执行器/);
   return progress.status;
 }
 
@@ -101,9 +110,10 @@ async function check(host,legacy,entry){
     for(const name of ['test_status','build_test_plan','verify_db_assertion'])assert(names.includes(name));
     assert.equal(names.includes('test_task'),!!host,'test_task');
     if(host){
-      assert.equal(names.length,23,host+':tool count');
+      assert.equal(names.length,24,host+':tool count');
+      assert(names.includes('get_review_candidates'));
       const login=tools.find(t=>t.name==='open_test_browser').inputSchema;
-      assert.deepEqual(Object.keys(login.properties).sort(),['autoLogin','headless','role']);
+      assert.deepEqual(Object.keys(login.properties).sort(),['autoLogin','headless','laneId','planId','role','runId']);
       assert.equal(login.additionalProperties,false);
       assert(names.includes('get_test_failures'));
       const commands=tools.find(t=>t.name==='test_task').inputSchema.properties.command.anyOf;
@@ -117,13 +127,26 @@ async function check(host,legacy,entry){
       }
       const batch=commands.find(c=>c.properties.action.const==='batch');
       assert(batch,host+':batch');
+      assert(batch.properties.dispatchId,host+':one-shot dispatch');
+      assert(commands.find(c=>c.properties.action.const==='next').properties.runId,host+':scoped result');
       assert(commands.some(c=>c.properties.action.const==='fallback'),host+':fallback');
-      const steps=batch.properties.steps.items.anyOf.map(s=>s.properties.action.const);
-      for(const action of ['collectOptions','runPlan','recover','write','readForm'])assert(steps.includes(action),action);
-      assert(!steps.includes('click'));
+      const steps=new Map(batch.properties.steps.items.anyOf.map(s=>[s.properties.action.const,s]));
+      for(const action of ['collectOptions','runPlan','recover','write','readForm','inspectCopy'])assert(steps.has(action),action);
+      const click=steps.get('click');
+      const keys=['action','label','page','role'];
+      assert.deepEqual(Object.keys(click.properties).sort(),keys,host+':no selectors, URL or scripts');
+      assert.deepEqual(click.required.slice().sort(),keys);
+      assert.equal(click.additionalProperties,false);
+      assert.equal(click.properties.role.const,'button');
+      assert.equal(steps.get('wait').properties.optional.type,'boolean');
+      const receipts=steps.get('write').properties.receipt.anyOf;
+      const db=receipts.find(r=>r.properties.mode.const==='db');
+      assert.deepEqual(Object.keys(db.properties).sort(),['expected','mode'],host+':named DB receipts only');
+      assert.equal(db.additionalProperties,false);
       for(const name of ['get_test_progress','get_test_report']){
         const {properties}=tools.find(tool=>tool.name===name).inputSchema;
         assert(properties.taskId&&properties.runId&&properties.traceId,name);
+        assert.equal(!!properties.planId,name==='get_test_progress',name+':planId');
         assert.equal(!!properties.waitFor,name==='get_test_progress',name+':waitFor');
       }
     }
@@ -137,14 +160,35 @@ async function check(host,legacy,entry){
     const status=await call('test_status');
     assert.equal(status.host,host);
     assert.equal(status.pkgVersion,status.version);
+    assert.equal(status.pkgVersion,JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version);
     assert.equal(status.staleDaemon,false);
+    assert.match(status.dashboardUrl,/^http:\/\/127\.0\.0\.1:\d+\/app\/[\da-f-]{36}$/);
+    assert.equal(status.dashboardPortFallback,false);
     assert.deepEqual(status.executionModes,['dedicated','assisted','native']);
     const detail=await call('test_status',{detail:true});
     assert.deepEqual(detail.automation,config.automation);
+    assert.equal(detail.capacity,1);
+    assert.deepEqual(detail.activeTasks,[]);
+    assert.deepEqual(detail.instances.map(i=>i.account).sort(),['yuan1','yuan2']);
+    assert.deepEqual(detail.leases,{held:[],waiting:[]});
+    assert.deepEqual(detail.queue,[]);
+    await assert.rejects(call('get_review_candidates',{reviewFlow:'change'}),/参考实例|核实所选泳道/);
     assert.deepEqual(detail.roles,Object.fromEntries(Object.entries(config.browser.roles).map(([role,{identity}])=>
       [role,{identity,hasCredential:false,policyBlocked:false}])));
     assert(!('credentials' in detail));
+    assert.equal(detail.credentialIssues.drafter.code,'NOT_REGISTERED');
+    const ordinary=await call('build_test_plan',{suite:'dms-full',detail:true});
+    assert.deepEqual(ordinary.omittedDraftChecks.map(s=>s.split('：')[0]),['T06','T07','T08','T14']);
+    assert(!ordinary.writes.some(s=>/^save:save(Change|New|Revision)$/.test(s)));
+    const direct=ordinary.cases.flatMap(c=>c.steps);
+    assert(!direct.some(s=>s.component==='draftList'));
+    assert.equal(direct.filter(s=>s.receipt==='directLaunch').length,4);
+    const drafts=await call('build_test_plan',{suite:'dms-full',draftTests:true});
+    assert(drafts.draftTests&&drafts.writes.includes('save:saveNew'));
+    assert(drafts.gaps.some(s=>s.includes('draftList')));
     const smoke=await call('build_test_plan',{suite:'smoke',action:'UnhVyDLx'});
+    assert.equal(smoke.dashboardUrl,status.dashboardUrl);
+    assert.notEqual(smoke.progressUrl,smoke.dashboardUrl);
     assert.equal(smoke.smoke.page,'newdocument');
     assert.equal(smoke.smoke.nodeId,'dms.doc_new');
     assert.equal(smoke.smoke.seedPlan.autoSeed,false);
@@ -158,10 +202,14 @@ async function check(host,legacy,entry){
     const quick=await call('build_test_plan',{suite:'smoke',page:'newdocument',role:'drafter',executionMode:'assisted'});
     const pending=await call('test_task',{command:{action:'start',planId:quick.planId}});
     assert.equal(pending.status,'NEEDS_BATCH');
+    assert.equal(pending.progressUrl,quick.progressUrl);
     assert(pending.batchGuide.some(line=>line.includes('runPlan')));
-    const native=await call('test_task',{command:{action:'fallback',taskId:pending.taskId,runId:pending.runId,reason:'视觉排查'}});
-    assert.equal(native.status,'NEEDS_NATIVE');
-    const blocked=await client.callTool({name:'start_test_run',arguments:{planId:quick.planId}});
+    await assert.rejects(call('test_task',{command:{action:'fallback',taskId:pending.taskId,runId:pending.runId,reason:'视觉排查'}}),/不转原生/);
+    const preview=await call('build_test_plan',{suite:'smoke',page:'previewer.html'});
+    assert.equal(preview.next,'blocked');
+    const native=await call('build_test_plan',{suite:'smoke',page:'previewer.html',executionMode:'native'});
+    assert.equal(native.next,'test_status.observe');
+    const blocked=await client.callTool({name:'start_test_run',arguments:{planId:native.planId}});
     assert(blocked.isError,host+':native smoke must stay in the native browser');
     const {importId}=await call('import_write_cases',{source});
     const plan=await call('build_test_plan',{suite:'dms-reissue',importId,parameters,executionMode:'native'});
@@ -172,11 +220,18 @@ async function check(host,legacy,entry){
     const pilot=await call('build_test_plan',{suite:'dms-reissue',importId,parameters,executionMode:'dedicated'});
     assert.deepEqual([pilot.host,pilot.executionMode],[host,'dedicated']);
     assert(pilot.gaps.some(g=>g.includes('calibrations')));
-    const {observation}=await call('test_status',{observe:{planId:plan.id}});
+    const observed=await call('test_status',{observe:{planId:plan.id}});
+    const {observation}=observed;
+    assert.equal(observed.dashboardUrl,status.dashboardUrl);
+    assert.equal(observed.progressUrl,observation.progressUrl);
     const {traceId}=observation;
+    assert.equal(observation.progressUrl,plan.progressUrl);
+    assert.equal((await call('get_test_progress',{planId:plan.id})).traceId,traceId);
     assert.match(observation.progressUrl,/^http:\/\/127\.0\.0\.1:/);
     await call('test_status',{progress:{traceId,caseId:'TC-034-F',phase:'结束',outcome:'UNVERIFIED',finish:true}});
     const summary=await call('get_test_progress',{traceId});
+    assert.equal(summary.dashboardUrl,status.dashboardUrl);
+    assert.equal(summary.progressUrl,observation.progressUrl);
     assert.equal(summary.totals.UNVERIFIED,1);
     assert.equal(summary.status,'FINISHED');
     assert(Buffer.byteLength(JSON.stringify(summary))<2048);
@@ -191,6 +246,9 @@ try{
   const launcher=join(root,'scripts/start_mcp.mjs');
   const [codex=launcher,antigravity=launcher]=process.argv.slice(2);
   const results=[await check('codex',true,codex),await check('antigravity',true,antigravity)];
+  const regular=cli('plan','--suite','regression');
+  assert(!regular.writes.includes('save:saveNew')&&regular.omittedDraftChecks.length===3);
+  assert(cli('plan','--suite','regression','--draft-tests').writes.includes('save:saveNew'));
   if(!process.argv[2])results.push(await check(undefined,false,launcher),await check(undefined,true,launcher));
   console.log(JSON.stringify(results));
 }finally{

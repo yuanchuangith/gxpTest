@@ -3,7 +3,7 @@ import { AssertionFailure, Blocked, caseSchema, key } from '../src/types.js';
 import { dmsBranches, verifyA4Receipt, verifyDms } from '../src/acceptance/dms.js';
 import { neededVars } from '../src/plans/index.js';
 
-const branches=await dmsBranches();
+const branches=await dmsBranches(true);
 const branch=(id:string)=>branches.find(b=>b.id===id)!;
 const verify=(id:string,facts:Record<string,unknown>)=>verifyDms(branch(id),facts);
 
@@ -63,6 +63,30 @@ function a4() {
   }
   return {facts:{changeId:'detail',code:'UAT-M',sourceIds:rows.map(r=>r.sourceId),attempts},vars};
 }
+
+it('普通 A4 按原编辑页校验两次拦截，B5 重开跳过而换源、退回保留',async()=>{
+  const direct=await dmsBranches();
+  const branch=(id:string)=>direct.find(b=>b.id===id)!;
+  const ordinary=branch('A4.children');
+  const {facts,vars}=a4();
+  const observations={...facts,attempts:facts.attempts.map(a=>{
+    const {draftId,...before}=a.before;
+    const snap={...before,editKey:facts.code,rows:before.rows.map(row=>({...row,parentId:facts.code}))};
+    return {...a,before:snap,after:structuredClone(snap)};
+  })};
+  verifyDms(ordinary,observations);
+  verifyA4Receipt(observations,vars,true);
+  expect(()=>verifyDms(ordinary,facts)).toThrow(Blocked);
+  expect(()=>verifyA4Receipt(observations,{...vars,newFileCode:'UAT-OTHER'},true)).toThrow(Blocked);
+  expect(branch('B5.reopen').hold).toContain('草稿专项');
+  expect(branch('B5.reopen').cases).toBeUndefined();
+  for(const id of ['B5.main','B5.child']){
+    const mixed=branch(id);
+    expect(mixed.writes).not.toContain('修订暂存');
+    expect(mixed.writes).toContain('发起修订并退回');
+    expect(mixed.omittedDraftChecks).toHaveLength(1);
+  }
+});
 
 it('A4 原生两份画面、草稿、变更和每一行都须与独立核库回执相符',()=>{
   const {facts,vars}=a4();

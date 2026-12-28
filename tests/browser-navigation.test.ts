@@ -17,6 +17,11 @@ const html = '<!doctype html><meta charset="utf-8">' + [
   '<section class="pageContainer_doc--random"><button><span>新增</span></button>',
   '<button>变更</button><button data-component-key="ignore">提交</button>',
   '<table><tbody><tr><td><button>新增</button></td></tr></tbody></table></section>',
+  '<button data-component-key="showList" onclick="list.hidden=false">显示列表</button>',
+  '<section hidden id="list" class="pageContainer_yishengxiaowenjian--dynamic"><form class="GxpSmartTables">',
+  '<div class="SmartTablesHeader"><div class="buttonsDiv">',
+  '<label class="ant-radio-button-wrapper"><input type="radio" class="ant-radio-button-input"><span>变 更</span></label>',
+  '</div></div></form></section>',
   '<section class="pageContainer_newdocument--random"><button data-component-key="other">新增</button>',
   '<div data-component-key="DocChangeDetailId"><input role=combobox></div>',
   '<div hidden class="ant-select-dropdown"><table><thead><tr><th>备注</th><th>文件编号</th></tr></thead>',
@@ -92,6 +97,11 @@ test('GXP menu and form teaching, exact file picker and independent fills',async
     expect(Object.values(result.components).map(c=>c.label)).toEqual(['文件','已生效文件','新增','变更']);
     Object.assign(config.components,result.components);
     for (const step of result.steps) await driver.execute('drafter',step);
+    await exec('click','showList');
+    await driver.learn('drafter','wenjianbiangengliucheng','start');
+    await exec('click','openChange');
+    const radio=await driver.learn('drafter','wenjianbiangengliucheng','stop');
+    expect(Object.values(radio.components??{})).toMatchObject([{kind:'openForm',label:'变更',scope:expect.stringContaining('pageContainer_yishengxiaowenjian')}]);
     await expect(exec('click','forbidden')).rejects.toThrow(Blocked);
     await exec('select','DocChangeDetailId','A.1');
     await exec('assertText','chosen','A.1');

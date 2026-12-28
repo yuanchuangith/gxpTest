@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig, root } from '../src/config.js';
-import { prepare } from '../src/engine/planner.js';
+import { planView, prepare } from '../src/engine/planner.js';
 
 function settings(){
   const cfg=loadConfig(join(root,'config/environments.example.json'));
@@ -38,6 +38,46 @@ function regressionSettings(){
 }
 
 describe('按已选用例和依赖前检',()=>{
+  it.each(['dedicated','native'] as const)('普通完整计划不暂存主单，草稿专项须显式启用：%s',async executionMode=>{
+    const cfg=settings();
+    const input={suite:'dms-full',executionMode};
+    const ordinary=await prepare(cfg,input);
+    const steps=ordinary.cases.flatMap(c=>c.steps);
+    expect(steps.filter(s=>'component' in s&&/^(draftList|draftOpen|draftTable|saveNew|saveRevision|saveChange)$/.test(s.component))).toEqual([]);
+    expect(steps.filter(s=>s.action==='click'&&s.receipt==='directLaunch')).toHaveLength(4);
+    expect(steps.filter(s=>s.action==='click'&&s.component==='saveChangeDetail')).toHaveLength(2);
+    expect(steps.filter(s=>s.action==='click'&&s.rejection)).toHaveLength(2);
+    expect(steps.some(s=>s.action==='click'&&s.component==='returnedOpen')).toBe(true);
+    expect(ordinary.omittedDraftChecks?.map(s=>s.split('：')[0])).toEqual(['T06','T07','T08','T14']);
+    expect([...ordinary.gaps,...ordinary.needed].join()).not.toMatch(/draftList|newRecordId|revisionRecordId/);
+    const special=await prepare(cfg,{...input,draftTests:true});
+    expect(special.omittedDraftChecks).toBeUndefined();
+    expect(special.writes).toContain('save:saveNew');
+    expect(special.cases.flatMap(c=>c.steps).some(s=>s.action==='open'&&s.component==='draftList')).toBe(true);
+  });
+  it('草稿专项须单独标定文件草稿表、打开按钮和原主键，不能复用通用菜单',async()=>{
+    const cfg=regressionSettings();
+    const input={suite:'dms-full',executionMode:'dedicated' as const,draftTests:true};
+    cfg.browser.pages.draftList='/qms_mydrafts';
+    const gaps=(await prepare(cfg,input)).gaps.join();
+    expect(gaps).toMatch(/draftList.*通用我的草稿/);
+    for(const k of ['draftTable','draftOpen','recordId']){
+      expect(gaps).toContain('browser.components.'+k);
+      cfg.browser.components[k]={selector:'#'+k};
+    }
+    cfg.browser.pages.draftList='/wenjian-wodecaogao';
+    const plan=await prepare(cfg,input);
+    expect(plan.gaps.join()).not.toMatch(/草稿入口|草稿原单/);
+    for(const test of plan.cases){
+      const i=test.steps.findIndex(s=>s.action==='open'&&s.component==='draftList');
+      if(i<0)continue;
+      const value=test.id==='T14'?'{{revisionRecordId}}':'{{newRecordId}}';
+      expect(test.steps.slice(i+1,i+4)).toMatchObject([
+        {action:'selectRow',component:'draftTable',value},{action:'click',component:'draftOpen'},
+        {action:'assertValue',component:'recordId',value}
+      ]);
+    }
+  });
   it('单动作只读 smoke 不要求无关入口、审批或通知配置',async()=>{
     const cfg=settings();
     cfg.navigation.newdocument=[{action:'open',component:'home'}];
@@ -49,17 +89,34 @@ describe('按已选用例和依赖前检',()=>{
     expect((await prepare(cfg,input)).gaps).toEqual([expect.stringContaining('browser.pages.home')]);
   });
 
-  it('全链路一次指出任务表、回执、收件范围、预览、QA 与退回节点缺口，汇总时去重',async()=>{
+  it('隔离环境将可发现项和空收件范围转为警告；显式 QA、退回与预览仍是硬缺口',async()=>{
     const cfg=settings();
-    const {gaps}=await prepare(cfg,{suite:'dms-full'});
+    const {gaps,warnings}=planView(await prepare(cfg,{suite:'dms-full'}));
     for(const item of [
-      'activeTasks','completedTasks.taskColumns','workflow.change.approveResult','workflow.change.returnResult',
-      'workflow.new.approveResult','workflow.revision.returnResult','recipientControls.submitChange',
-      'recipientControls.submitNew','recipientControls.submitRevision','previewMain.readySelector',
-      'qaReviewer','allow_extend_edit','departmentReviewer','未声明测试通知'
+      'activeTasks','completedTasks.taskColumns','workflow.revision.returnResult','previewMain.readySelector',
+      'qaReviewer','allow_extend_edit','departmentReviewer'
     ])expect(gaps.join('\n')).toContain(item);
-    expect(gaps.filter(g=>g.includes('recipientControls.submitNew'))).toHaveLength(1);
-    expect(gaps.filter(g=>g.includes('workflow.change.approveResult'))).toHaveLength(1);
+    for(const item of ['workflow.change.nodes','workflow.change.approveResult','workflow.new.approveResult',
+      'recipientControls.submitChange','recipientControls.submitNew','recipientControls.submitRevision','未声明测试通知']){
+      expect(warnings?.filter(g=>g.includes(item))).toHaveLength(1);
+      expect(gaps.join('\n')).not.toContain(item);
+    }
+  });
+
+  it('单独 T01 延后核实本机构可探测字段，不为未知值或非隔离环境降级',async()=>{
+    const cfg=settings();
+    cfg.browser.pages.wenjianbiangengliucheng='/change';
+    const input={suite:'dms-full'};
+    const plan=await prepare(cfg,input,undefined,['T01']);
+    expect(plan.discover?.sort()).toEqual(['缺少测试参数：fileCodeStrategy','缺少测试参数：fileType','缺少测试参数：pageLevel']);
+    expect(plan.gaps).toEqual([]);
+    expect(plan.roles).toContain('departmentReviewer');
+    Object.assign(cfg,{isolated:false});
+    const strict=await prepare(cfg,input,undefined,['T01']);
+    expect(strict.discover).toBeUndefined();
+    expect(strict.gaps).toEqual(expect.arrayContaining(['未声明测试通知、分发和培训对象',
+      '缺少收件范围核对：recipientControls.submitChange','待配置审批节点：change',
+      '缺少同意回执：workflow.change.approveResult','缺少测试参数：fileType']));
   });
 
   it('regression 只需变更审批；缺少已办结果列、混用回执或自定义同意按钮无接收范围时均拦截',async()=>{
@@ -111,6 +168,9 @@ describe('按已选用例和依赖前检',()=>{
       expect.stringContaining('qaReviewer 缺少正文预览'),expect.stringContaining('allow_extend_edit')
     ]);
     route.nodes.qa.preview='previewMain';
+    route.nodes.other.roles=['qaReviewer'];
+    delete route.nodes.other.preview;
+    expect((await prepare(cfg,input,undefined,['T11'])).gaps).toEqual([expect.stringContaining('allow_extend_edit')]);
     route.nodes.qa.readOnly=['allow_extend_edit'];
     expect((await prepare(cfg,input,undefined,['T11'])).gaps).toEqual([]);
   });

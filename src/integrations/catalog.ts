@@ -130,14 +130,50 @@ const facts = z.object({
   event_binding: z.object({event_name:z.string(), target_group_key:z.string().nullish()}).optional(),
   called_action: z.object({kind:z.string(),code:z.string().nullish()}).optional()
 });
-export async function discover(reader: Reader, s: Scope, route: string, actionCodes?:string[]) {
-  const listing = await reader.read('list_page_actions', {page_identifier:route, limit:50, expected_binding:s},
-    z.object({resolution_status:z.literal('unique'), actions:z.array(identity), evidence_binding:
-      scopeShape.extend({page_id:id, page_out_id:id, route:id})}));
-  const b = listing.evidence_binding;
-  if (b.route !== route || b.app_id !== s.app_id || b.project_id !== s.project_id) {
-    throw new Blocked('页面或应用不匹配');
+const pageListing=z.object({resolution_status:z.literal('unique'),actions:z.array(identity),
+  evidence_binding:scopeShape.extend({page_id:id,page_out_id:id,route:id})});
+const candidate=z.object({page_id:id,out_id:id,application_id:id,route:id});
+
+// Look also reports unverified_fields: ["page_id"] when a route names
+// multiple active rows. Verify each ID and use only common published actions;
+// no one page's extension data is representative of the other candidates.
+async function pageActions(reader:Reader,s:Scope,route:string,resolveIds:boolean){
+  const load=async(page?:z.infer<typeof candidate>)=>{
+    const expected=page?{...s,route,page_id:page.page_id,page_out_id:page.out_id}:s;
+    const listing=await reader.read('list_page_actions',{
+      page_identifier:page?.page_id??route,limit:50,expected_binding:expected
+    },pageListing);
+    const b=listing.evidence_binding;
+    if(b.route!==route||!isDeepStrictEqual(scopeShape.parse(b),s)||
+        page&&(b.page_id!==page.page_id||b.page_out_id!==page.out_id))throw new Blocked('页面或应用不匹配');
+    return {pageId:b.page_id,outId:b.page_out_id,pageIds:undefined,actions:listing.actions};
+  };
+  if(!resolveIds)return load();
+  const result=await reader.read('search_pages',{query:route,limit:50},
+    z.object({matches:z.array(z.record(z.unknown())),evidence_binding:scopeShape}));
+  if(!isDeepStrictEqual(result.evidence_binding,s)||result.matches.length>=50)
+    throw new Blocked('Look 页面候选范围不一致或不完整：'+route);
+  const pages=result.matches.filter(p=>p.route===route&&p.application_id===s.app_id).map(p=>candidate.parse(p));
+  if(!pages.length)throw new Blocked('当前应用没有匹配的发布页面：'+route);
+  if(pages.length===1)return load(pages[0]);
+  const common=new Map<string,Identity>();
+  for(const [i,page] of pages.entries()){
+    const {actions}=await load(page);
+    if(actions.length>=50||new Set(actions.map(a=>a.action_code)).size!==actions.length)
+      throw new Blocked('同路由动作清单不完整或未唯一匹配：'+route);
+    if(!i){
+      for(const a of actions)if(a.application_id===s.app_id)common.set(a.action_code,a);
+    }else for(const [code,a] of common){
+      if(!actions.some(b=>b.action_code===code&&b.ref_id===a.ref_id&&b.application_id===s.app_id))
+        common.delete(code);
+    }
   }
+  if(!common.size)throw new Blocked('同路由页面没有一致的发布动作：'+route);
+  return {pageId:undefined,outId:undefined,pageIds:pages.map(p=>p.page_id),actions:[...common.values()]};
+}
+
+export async function discover(reader: Reader, s: Scope, route: string, actionCodes?:string[],resolveIds=false) {
+  const listing = await pageActions(reader,s,route,resolveIds);
   const actions = [];
   for (const a of listing.actions) {
     if(actionCodes&&!actionCodes.includes(a.action_code))continue;
@@ -163,6 +199,6 @@ export async function discover(reader: Reader, s: Scope, route: string, actionCo
       partial: !nodes.evidence_complete || nodes.nodes_truncated === true || nodes.match_page?.has_more === true,
       components, publicActions:[...new Set(calls)]});
   }
-  return {route, pageId:b.page_id, outId:b.page_out_id, source:'published_hints',
-    partial:actions.length === 50 || actions.some(a=>a.partial), actions};
+  return {route,pageId:listing.pageId,outId:listing.outId,pageIds:listing.pageIds,source:'published_hints',
+    partial:!listing.pageId||listing.actions.length===50||actions.some(a=>a.partial),actions};
 }

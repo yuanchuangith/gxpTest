@@ -49,7 +49,7 @@ function fixture(flow:FlowStep['flow']='change',returnAt?:string) {
       calls.push(step);
       if (step.component==='processStatus')return env.status;
       if (step.component==='distribution')return env.recipient;
-      if (!step.write) return;
+      if (!step.write||step.write==='submit') return;
       const pending=b.pending!;
       const target=env.active.find(t=>t.id===pending.taskId)!;
       expect(pending.instanceId).toBe('300');
@@ -74,8 +74,19 @@ function fixture(flow:FlowStep['flow']='change',returnAt?:string) {
     b.status='RUNNING';
     await runBatch(b,driver,look,save,tmpdir());
   };
-  return {b,env,writes,run,calls};
+  return {b,env,writes,run,calls,look};
 }
+
+it('固定套件的审批栏只从已核实的当前会话解析，不从普通变量取账号',async()=>{
+  const {b,calls,run,writes}=fixture();
+  b.config.automation={allowSelfReview:true,accountId:'originator'};
+  b.config.workflow.change.nodes.review.roles=['drafter'];
+  b.vars.loginAccount='wrongUser';
+  b.plan.cases[0].steps=[{action:'selectMember',component:'reviewer',flow:'change',node:'review'}];
+  await run();
+  expect(calls).toMatchObject([{component:'reviewer',value:'originator'}]);
+  expect(writes()).toEqual([]);
+});
 
 describe('T17 断点与审批回执',()=>{
   it('已点同意、未收到响应：凭完整回执继续，同一任务不再点击',async()=>{
@@ -173,5 +184,103 @@ describe('T18 身份及实例隔离',()=>{
     await run();
     expect(b.status).toBe('BLOCKED');
     expect(writes()).toHaveLength(0);
+  });
+});
+
+describe('授权审批矩阵和阶段待办',()=>{
+  it('真实待办的组织与节点授权不符时，在打开待办和写入前阻塞',async()=>{
+    const {b,env,calls,run,writes}=fixture();
+    env.active=[{...dept,assignee:'originator'}];
+    b.config.workflow.change.nodes.review.roles=['drafter'];
+    b.sessions.drafter.orgId='actual';
+    b.config.automation={allowSelfReview:true,accountId:'originator',selfReviewGrants:[
+      {identity:'originator',orgId:'other',flow:'change',node:'review',role:'drafter'}
+    ]};
+    await run();
+    expect(b.message).toContain('自审授权');
+    expect(calls.some(s=>s.component==='todo')).toBe(false);
+    expect(writes()).toEqual([]);
+  });
+  it('自审写入后收紧授权，恢复时不接受旧授权的回执，也不再次审批',async()=>{
+    const {b,env,run,writes}=fixture();
+    env.active=[{...dept,assignee:'originator'}];
+    b.config.workflow.change.nodes.review.roles=['drafter'];
+    b.sessions.drafter.orgId='actual';
+    b.config.automation={allowSelfReview:true,selfReviewGrants:[
+      {identity:'originator',orgId:'actual',flow:'change',node:'review',role:'drafter'}
+    ]};
+    env.crash=true;
+    await run();
+    expect(writes()).toHaveLength(1);
+    expect(b.pending?.taskId).toBe(dept.id);
+    env.crash=false;
+    b.config.automation.allowSelfReview=false;
+    await run();
+    expect(b.message).toContain('自审授权');
+    expect(writes()).toHaveLength(1);
+    expect(b.pending?.taskId).toBe(dept.id);
+  });
+  it('提交前发现发布版变化，不打开审批人选择器',async()=>{
+    const {b,look,calls,run}=fixture();
+    b.task={id:'test',branchId:'B2.switch'};
+    Object.assign(b.config.workflow.change.nodes.review,{roles:['drafter'],member:'member'});
+    b.plan.cases[0].steps.unshift({action:'click',component:'submitChange',write:'submit',
+      guards:[{component:'changeTitle',value:'batch-测试'}]});
+    let callsToLook=0;
+    look.verifyPublication=async()=>{
+      if(++callsToLook>1)throw new Blocked('发布版已变化');
+      return [];
+    };
+    await run();
+    expect(b.message).toContain('发布版已变化');
+    expect(calls).toEqual([]);
+  });
+  it.each([false,true])('T01 提交前选当前人，保留显式指定的其他账号：%s',async explicit=>{
+    const {b,calls,env,run,writes}=fixture();
+    b.task={id:'test',branchId:'B2.switch'};
+    b.config.automation={allowSelfReview:true,accountId:'originator'};
+    Object.assign(b.config.workflow.change.nodes.review,{roles:['drafter','departmentReviewer'],member:'member',opinion:'opinion'});
+    if(!explicit)env.active=[{...dept,assignee:'originator'}];
+    const expected=env.active[0].assignee;
+    b.plan.cases[0].steps.unshift({action:'click',component:'submitChange',write:'submit',
+      guards:[{component:'changeTitle',value:'batch-测试'}]});
+    if(explicit)b.plan.cases[0].steps.unshift({action:'selectMember',flow:'change',component:'member',node:'review',value:expected});
+    await run();
+    expect(b.results[0].status).toBe('PASSED');
+    expect(calls.filter(s=>s.action==='selectMember')).toMatchObject([{component:'member',node:'review',value:expected}]);
+    expect(writes()[0].guards).toContainEqual({component:'member',value:expected});
+    expect(calls.filter(s=>s.component==='opinion').map(s=>[s.action,s.value])).toEqual([['fill','同意'],['assertValue','同意']]);
+    expect(writes()[1].guards).toContainEqual({component:'opinion',value:'同意'});
+  });
+  it('QA 待办核对四项标识后停留，不预览、不写意见、不审批',async()=>{
+    const {b,calls,env,run,writes}=fixture('new');
+    b.task={id:'test',branchId:'seed'};
+    env.active=[qa];
+    Object.assign(b.plan.cases[0].steps[0],{stopAt:'qaReviewer',saveAs:'newQaTaskId'});
+    await run();
+    expect(b.results[0].status).toBe('PASSED');
+    expect(b.vars.newQaTaskId).toBe(qa.id);
+    expect(calls.filter(s=>s.action==='assertValue').map(s=>s.component)).toEqual(
+      ['monitorInstance','taskId','taskInstance','taskNode','taskAssignee']);
+    expect(calls.some(s=>s.action==='preview')).toBe(false);
+    expect(writes()).toEqual([]);
+  });
+  it.each([false,true])('上游待办有绑定才允许退回；任务已变化：%s',async changed=>{
+    const {b,calls,env,run,writes}=fixture('new','qaReviewer');
+    b.task={id:'test',branchId:'seed'};
+    b.events=[];
+    b.vars.newQaTaskId=qa.id;
+    b.seedInputs={...b.vars};
+    b.config.workflow.new.nodes.qa.opinion='opinion';
+    env.active=[{...qa,id:changed?'other':qa.id}];
+    Object.assign(b.plan.cases[0].steps[0],{taskFrom:'newQaTaskId'});
+    await run();
+    expect(writes().map(s=>s.write)).toEqual(changed?[]:['return']);
+    if(changed)expect(b.message).toContain('待办已变化');
+    else{
+      expect(b.results[0].status).toBe('PASSED');
+      expect(calls.filter(s=>s.component==='opinion').map(s=>s.value)).toEqual(['退回修改','退回修改']);
+      expect(b.returned?.['300']).toBe(qa.id);
+    }
   });
 });

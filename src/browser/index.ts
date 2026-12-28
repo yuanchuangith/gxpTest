@@ -1,24 +1,36 @@
-import { realpath, stat, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import type { EditBinding } from '../engine/seed-contract.js';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Page, Frame, Locator } from 'playwright';
-import { assertMember, auditPresent, handleAudit, selectIdentity, tableAction, type Audit } from '../adapters/business.js';
+import { assertMember, auditPresent, checkAuditActive, handleAudit, selectIdentity, tableAction, waitForAudit,
+  type Audit, type WriteSignal } from '../adapters/business.js';
 import { Component, scopeOf } from '../adapters/component.js';
 import { fillBatch } from '../adapters/batch.js';
 import { searchTable } from '../adapters/form.js';
-import { inventory, maskedFields, one, quoted, readState } from '../adapters/dom.js';
+import { inventory, listToolbarButton, maskedFields, one, quoted, readState, toolbarRadio } from '../adapters/dom.js';
 import { observePage } from '../map/learn-page.js';
-import type { MenuCache } from '../map/learning.js';
-import { menuEntry } from '../map/menu.js';
+import { pageContainer, type MenuCache } from '../map/learning.js';
+import { hasMenuPath, menuEntry } from '../map/menu.js';
 import { followMenu, spaAddress } from './menu.js';
+import { fixtureFile } from './fixture.js';
+import { previewBinding, previewDocument, uploadedFile } from './document-preview.js';
+import { prepareAssessment } from './change.js';
+import { withRecordCopy } from './menu.js';
+import { clickOrdinary, verifyCopySelection } from './assisted.js';
+import { chooseMembers, emptyControls, openApproval, type ApprovalTarget, type FlowControls, type MatrixMember, type MemberProgress } from './flow.js';
+import { executionAborted } from '../storage/diagnostics.js';
 import { taskColumns, type TableBinding } from '../adapters/task-table.js';
 import { Sessions, challengeSelector, challengeText } from './session.js';
+import type { SessionEvent } from './lifecycle.js';
 import { watchReceipt, type ReceiptWatch } from './receipt.js';
+import { assertSubmitReady } from './validation.js';
 import { publicPage } from './live.js';
 import type { TabControl } from './control.js';
 import { accountKey, type AccountPolicy, type Settings } from '../config.js';
 import { extractJsonPath, redact, type NetworkRecord, type TelemetrySnapshot } from './telemetry.js';
-import { AssertionFailure, Blocked, type BrowserOptions, type UiStep } from '../types.js';
+import { AssertionFailure, Blocked, type BrowserOptions, type Guard, type UiStep } from '../types.js';
 
 const dialogs='.ant-modal,.layui-layer,[role=dialog],[role=alertdialog]';
 const errorBoxes='.ant-message-error,.ant-alert-error,.ant-notification-notice-error,.ant-form-item-explain-error,'+
@@ -42,6 +54,8 @@ async function cell(row: Locator, selector:string, timeout:number) {
 // Lock a whole browser action, including its checks, side effects and signature.
 // The controller handles nested calls on the same physical tab.
 const runTab=Symbol('runTab');
+const editPages={S01:'wenjianbiangengliucheng',S02:'newdocument',S05:'documentreversion',S08:'dayinshenqing'};
+const editKeys={S01:'changeTitle',S02:'fileCode',S05:'fileCode',S08:'applyKey'};
 function tabAction<Args extends unknown[],T>(action:(this:BrowserDriver,role:string,...args:Args)=>Promise<T>){
   return function(this:BrowserDriver,role:string,...args:Args){
     return this[runTab](role,()=>action.call(this,role,...args));
@@ -52,14 +66,16 @@ export class BrowserDriver {
   private readonly sessions: Sessions;
   private readonly control?:TabControl;
   private readonly seen = new WeakMap<Page,Set<string>>();
+  private readonly flows=new WeakMap<Page,FlowControls>();
 
   private readonly audit?:Audit;
   private readonly roleAudits?:Map<string,Audit>;
   constructor(private readonly config: BrowserOptions, options: {
     autoLogin?:boolean; environment?:string; automation?:AccountPolicy; sessions?:Sessions; audit?:Audit; roleAudits?:Map<string,Audit>;
-    pendingWrite?:(role:string)=>boolean; control?:TabControl;
+    pendingWrite?:(role:string)=>boolean; control?:TabControl; notify?:(event:SessionEvent)=>void;
   } = {}) {
-    this.sessions = options.sessions ?? new Sessions(config, options.autoLogin, options.environment, options.automation,options.pendingWrite);
+    this.sessions = options.sessions ?? new Sessions(config, options.autoLogin, options.environment, options.automation,
+      options.pendingWrite,undefined,undefined,options.notify);
     this.audit=options.audit;
     this.roleAudits=options.roleAudits;
     this.control=options.control;
@@ -77,9 +93,9 @@ export class BrowserDriver {
     if(!this.control||!runId)throw new Blocked('当前批次未启用人工接管');
     const identity=this.sessions.sessionKey(role);
     const entry=this.sessions.get(role);
-    if(entry.owner!==this.sessions||this.sessions.livePage(identity)!==entry.page||
+    if(entry.owner!==this.sessions||this.sessions.livePage(identity,false,runId)!==entry.page||
        !await publicPage(entry.page,this.config.identitySelector,identity).catch(()=>false)||
-       this.sessions.livePage(identity)!==entry.page||entry.owner!==this.sessions)
+       this.sessions.livePage(identity,false,runId)!==entry.page||entry.owner!==this.sessions)
       throw new Blocked('只能接管当前泳道已核实的无头业务页，认证或敏感页不可接管');
     await this.control.request(runId,identity);
   }
@@ -93,8 +109,8 @@ export class BrowserDriver {
     return new BrowserDriver({...this.config,components},{sessions:this.sessions,control:this.control,roleAudits});
   }
 
-  forLane(config:Settings,pendingWrite?:(role:string)=>boolean,runId?:string):BrowserDriver{
-    const sessions=this.sessions.forLane(config,pendingWrite,runId);
+  forLane(config:Settings,pendingWrite?:(role:string)=>boolean,runId?:string,readOnly=false):BrowserDriver{
+    const sessions=this.sessions.forLane(config,pendingWrite,runId,readOnly);
     return new BrowserDriver(sessions.config,{sessions,control:this.control});
   }
   prewarm(){return this.sessions.prewarm()}
@@ -103,14 +119,79 @@ export class BrowserDriver {
     if(runId&&this.control?.has(runId))return this.control.drain(runId);
   }
   abortLane(){return this.sessions.abortLane()}
+  releaseReader(){return this.sessions.releaseReader()}
+  usesReader(role:string){return this.sessions.usesReader(role)}
   hasOpenSessions(){return this.sessions.hasOpenSessions()}
+  inventory(){return this.sessions.inventory()}
+  withExistingSession<T>(operation:()=>Promise<T>){return this.sessions.withExistingSession(operation)}
 
   ready(role:string){return this.sessions.ready(role)}
+  hasBoundTab(role:string){
+    if(!this.sessions.runId||!this.sessions.ready(role).pinned)return false;
+    const entry=this.sessions.get(role);
+    return (entry.owner===this.sessions||this.sessions.ownsMatrix(role))&&entry.role===role&&!entry.authenticating;
+  }
+  @tabAction
+  async retainOpenPicker(role:string,route:string){
+    const {page}=this.sessions.get(role);
+    const panels=await page.locator('.ant-select-dropdown:visible').count();
+    if(!panels)return false;
+    await this.sessions.session(role);
+    const root=page.locator(pageContainer(route)).filter({visible:true});
+    if(panels!==1||await root.count()!==1||await root.locator('[role=combobox][aria-expanded=true]').count()!==1)
+      throw new Blocked('已有下拉框展开，保留原页，请先核对当前表单，不重复导航');
+    return true;
+  }
   @tabAction
   async assertClean(role:string) {
     const {page}=this.sessions.get(role);
-    if(this.sessions.drafts.has(page)||await page.locator('[data-unsaved=true]:visible,.ant-modal:visible,.layui-layer:visible').count())
+    if(this.sessions.editors.has(page))throw new Blocked('专用窗口保留着本批原编辑页，不能重新导航或换单');
+    if(this.sessions.drafts.has(page)||await page.locator('[data-unsaved=true]:visible,[data-dirty=true]:visible,'+
+        '.ant-modal:visible,.layui-layer:visible,.ant-select-dropdown:visible,dialog:visible,[role=dialog]:visible,[role=alertdialog]:visible').count())
       throw new Blocked('请本人先处理专用窗口内未保存的草稿或弹窗，再登记新批次');
+  }
+
+  private async editRoot(binding:EditBinding){
+    const {role,page:route,component,value,stage}=binding;
+    if(role!=='drafter'||!value?.trim()||route!==editPages[stage]||component!==editKeys[stage])
+      throw new Blocked('未绑定本批原编辑页和业务键，不重新打开或暂存');
+    const {page}=this.sessions.get(role);
+    await this.verify(role,{action:'assertValue',component,guards:[{component,value}]});
+    const root=await one(page.locator(pageContainer(route)).filter({visible:true}),'本批原编辑页：'+route,this.config.timeoutMs);
+    return {page,root};
+  }
+
+  async bindEdit(stage:EditBinding['stage'],value:string):Promise<EditBinding>{
+    const binding:EditBinding={stage,value,role:'drafter',page:editPages[stage],
+      component:editKeys[stage],tabId:randomUUID()};
+    return this[runTab](binding.role,async()=>{
+      const {page,root}=await this.editRoot(binding);
+      if(this.sessions.editors.has(page))throw new Blocked('该标签仍有原编辑页绑定，不能换单或重新绑定');
+      const handle=await root.elementHandle({timeout:this.config.timeoutMs});
+      this.sessions.editors.set(page,{id:binding.tabId,matrixRun:stage==='S01'?this.sessions.runId:undefined,
+        connected:()=>root.evaluate((current,saved)=>current===saved&&saved.isConnected,handle),
+        release:()=>handle.dispose()});
+      return binding;
+    });
+  }
+
+  async assertEdit(binding:EditBinding){
+    await this[runTab](binding.role,async()=>{
+      const {page}=this.sessions.get(binding.role);
+      const editor=this.sessions.editors.get(page);
+      if(!editor||editor.id!==binding.tabId||!await editor.connected().catch(()=>false))
+        throw new Blocked('本批原编辑页已关闭、重载或换页，不重新打开、暂存或发起：'+binding.page);
+      await this.editRoot(binding);
+    });
+  }
+
+  /** Only the matching launch receipt can release a protected editor. */
+  async releaseEdit(binding:EditBinding){
+    const {page}=this.sessions.get(binding.role);
+    const editor=this.sessions.editors.get(page);
+    if(editor?.id!==binding.tabId)return;
+    this.sessions.editors.delete(page);
+    await editor.release().catch(()=>{}); // The submitted form may already have navigated away.
   }
 
   @tabAction
@@ -119,7 +200,7 @@ export class BrowserDriver {
   openTestBrowser(role:string,options:{headless?:boolean;autoLogin?:boolean}={}) {
     return this.sessions.login(role,options.headless,{manual:options.autoLogin===false});
   }
-  livePage(identity:string){return this.sessions.livePage(identity)}
+  livePage(identity:string,includeVisible=false,runId?:string){return this.sessions.livePage(identity,includeVisible,runId)}
   isHeadless(role:string){return this.sessions.get(role).headless}
   @tabAction
   session(role:string, fresh=false) { return this.sessions.session(role, fresh); }
@@ -280,7 +361,53 @@ export class BrowserDriver {
   }
 
   private resolve(page: Page, component:string) {
-    return Component.resolve(page,component,this.config,this.sessions.check);
+    const fields=this.flows.get(page)?.fields;
+    const config=fields&&Object.hasOwn(fields,component)?{...this.config,components:fields}:this.config;
+    return Component.resolve(page,component,config,this.sessions.check);
+  }
+
+  @tabAction
+  async flowMembers(role:string,members:MatrixMember[],guards:Guard[],onSelected?:MemberProgress){
+    const {page}=this.sessions.get(role);
+    const bindings=emptyControls();
+    this.flows.set(page,bindings);
+    const verify=async()=>{
+      await this.verify(role,{action:'selectMember',component:'audit_matrix',guards});
+      const audit=this.roleAudits?.get(role)??this.audit;
+      if(executionAborted()||audit?.running&&!audit.running())throw new Blocked('任务已中断，未继续选人');
+    };
+    try{
+      await verify();
+      return await chooseMembers(page,members,this.config.timeoutMs,verify,bindings,onSelected);
+    }catch(error){
+      if(error instanceof Blocked)throw error;
+      throw new Blocked('审批矩阵选人未完成，请核实原单及本泳道复核人');
+    }
+  }
+
+  @tabAction
+  async checkSubmit(role:string,step:UiStep){
+    const {page}=this.sessions.get(role);
+    await this.verify(role,step);
+    const control=await this.resolve(page,step.component);
+    await assertSubmitReady(await control.target(),this.config.timeoutMs,step);
+  }
+
+  @tabAction
+  async flowTask(role:string,target:ApprovalTarget){
+    const {page}=this.sessions.get(role);
+    const bindings=emptyControls();
+    this.flows.set(page,bindings);
+    try{
+      const verify=async()=>{await this.sessions.beforeAction(role);this.sessions.check(page.url())};
+      const select=async()=>{await this.execute(role,{action:'selectRow',component:'todoGrid',value:target.id})};
+      const result=await openApproval(page,target,this.config,verify,select,bindings);
+      await this.verify(role,{action:'wait',component:target.button,guards:result.guards});
+      return result;
+    }catch(error){
+      if(error instanceof Blocked)throw error;
+      throw new Blocked('未能按任务号核实当前待办、处理人和本批原单');
+    }
   }
 
   @tabAction
@@ -307,7 +434,83 @@ export class BrowserDriver {
   async readChoices(role:string,component:string,file?:string) {
     await this.session(role);
     const control=await this.resolve(this.sessions.get(role).page,component);
-    return control.readChoices(file?()=>this.screenshot(role,file):undefined);
+    return control.readChoices(file?position=>{
+      const target=position==='end'?file.replace(/\.png$/i,'')+'-end.png':file;
+      return this.screenshot(role,target);
+    }:undefined);
+  }
+
+  @tabAction
+  async ordinaryButton(role:string,pageName:string,label:string){
+    const {page}=this.sessions.get(role);
+    const verify=async()=>{
+      await this.sessions.beforeAction(role);
+      await this.session(role);
+      this.sessions.check(page.url());
+      if(await page.locator('.ant-modal:visible,.layui-layer:visible,dialog:visible,[role=dialog]:visible,[role=alertdialog]:visible').count())
+        throw new Blocked('已有弹窗，普通按钮不能越过当前业务容器');
+    };
+    await clickOrdinary(page,pageName,label,this.config.timeoutMs,verify);
+  }
+
+  @tabAction
+  async recordCopy(role:string,ids:string[],authorize:()=>Promise<void>){
+    await this.assertClean(role);
+    const {page}=this.sessions.get(role);
+    const verify=async()=>{
+      await this.sessions.beforeAction(role);
+      await this.session(role);
+      this.sessions.check(page.url());
+      await verifyCopySelection(page,ids);
+    };
+    await withRecordCopy(page,this.config.timeoutMs,this.sessions.check,verify,async target=>{
+      await verify();
+      await authorize();
+      await verify();
+      if(!await target.isVisible()||!await target.isEnabled()||!await target.evaluate(el=>
+          el.isConnected&&el.textContent?.replace(/\s/g,'')==='复制'&&!el.closest('a[href],[formaction]')))
+        throw new Blocked('原复制入口已变化，保留断点');
+      await target.click({timeout:this.config.timeoutMs});
+    });
+  }
+
+  @tabAction
+  async inspectRecordCopy(role:string,file:string){
+    await this.assertClean(role);
+    const {page}=this.sessions.get(role);
+    const verify=async()=>{await this.session(role);this.sessions.check(page.url())};
+    const label=await withRecordCopy(page,this.config.timeoutMs,this.sessions.check,verify,async target=>{
+      if(!await target.isVisible())throw new Blocked('申请记录复制入口已隐藏');
+      await this.screenshot(role,file);
+    },true);
+    return {page:'shenqingjilu',label,observedOnly:true};
+  }
+
+  @tabAction
+  async changeDialog(role:string,field:'changeType'|'changeChildName'){
+    await this.session(role);
+    const {page}=this.sessions.get(role);
+    const spec=this.config.components[field];
+    // The dialog's scope is not mounted until the add button is clicked.
+    // Build a lazy signal; the caller verifies the unique field after it opens.
+    const signal=spec?.scope&&spec.selector&&!spec.frame
+      ?page.locator(spec.scope).filter({visible:true}).locator(spec.selector).filter({visible:true})
+      :await this.receiptSignal(role,field);
+    if(await signal.count())throw new Blocked('已有未关闭的变更明细');
+    return signal;
+  }
+
+  @tabAction
+  async prepareChange(role:string,step:UiStep,beforeAssessment?:()=>void){
+    const {page}=this.sessions.get(role);
+    const verify=()=>this.verify(role,step);
+    await verify();
+    const button=await (await this.resolve(page,step.component)).target();
+    if(!await button.isVisible()||!await button.isEnabled())throw new Blocked('变更按钮当前不可用：'+step.component);
+    if(step.component==='addChangeDetail')await this.changeDialog(role,'changeType');
+    if(step.component==='addChangeChild')await this.changeDialog(role,'changeChildName');
+    if(step.receipt==='changeLaunch')return prepareAssessment(page,this.config.timeoutMs,verify,beforeAssessment,
+      this.sessions.ownsMatrix(role));
   }
 
   @tabAction
@@ -378,8 +581,10 @@ export class BrowserDriver {
     const modal=frame.locator('.ant-modal:visible,.layui-layer:visible,[role=dialog]:visible:not(:has(.ant-modal))');
     if(await modal.count())throw new Blocked('已有弹窗，不接管其他表单');
     const button=(await (await this.resolve(page,component)).businessTarget())!;
-    if(!await button.evaluate(n=>!n.closest('form,[role=dialog],tbody')&&
-        /^(新增|添加|新增关联|新增历史关联|新增水印)$/.test((n.textContent??'').replace(/\s/g,''))))
+    if(!await button.evaluate((n,toolbar)=>!n.closest('[data-write],[data-row-key],[role=row],.TableBody,[aria-disabled=true],:disabled')&&
+        (n.matches('button:not([type=submit],[type=reset]),[role=button]')&&!n.closest('form,[role=dialog],tbody')||toolbar&&n.matches(toolbar))&&
+        /^(新增|添加|新增关联|新增历史关联|新增水印)$/.test((n.textContent??'').replace(/\s/g,'')),
+        spec.kind==='openForm'&&spec.scope?listToolbarButton+','+toolbarRadio:undefined))
       throw new Blocked('仅可进入独立空白新增弹窗');
     await this.session(role);
     await button.click();
@@ -399,6 +604,7 @@ export class BrowserDriver {
   @tabAction
   async openMenu(role:string,pageKey:string,label?:string,module?:string,cache?:MenuCache) {
     const entry=menuEntry(pageKey,module);
+    if(entry?.requiresRow)throw new Blocked('该页面需先按本单业务键唯一定位数据行：'+entry.title);
     const direct=this.config.pages[pageKey]?pageKey:entry?.route;
     await this.assertClean(role);
     if(direct&&this.config.pages[direct]){
@@ -451,10 +657,16 @@ export class BrowserDriver {
     const {page} = this.sessions.get(role);
     await this.sessions.beforeAction(role);
     for(const guard of step.guards ?? []) {
+      const binding=this.flows.get(page)?.checks.get(guard.component);
+      if(binding){
+        if(binding.value!==guard.value)throw new Blocked('审批目标与待办断点不一致');
+        await binding.check();
+        continue;
+      }
       const control = await this.resolve(page,guard.component);
       const spec=this.config.components[guard.component];
       const audit=this.roleAudits?.get(role)??this.audit;
-      if(audit&&spec?.kind==='member'&&guard.value===audit.identity.accountId){
+      if(audit&&spec?.kind==='member'){
         const {frame}=await scopeOf(page,spec,this.config,this.sessions.check);
         await assertMember(frame,await control.target(),spec,guard.value);
         continue;
@@ -466,13 +678,7 @@ export class BrowserDriver {
 
   private async upload(role:string, step:UiStep, control:Component,external?:ReceiptWatch) {
     if (!step.value || step.write !== 'upload') throw new Blocked('请指定授权上传的测试附件');
-    if (path.isAbsolute(step.value) || step.value.includes(':')) throw new Blocked('仅支持测试附件相对路径');
-    const dir = await realpath(this.config.fixtureDir);
-    const file = await realpath(path.join(dir, step.value));
-    const relative = path.relative(dir,file);
-    if (path.isAbsolute(relative) || relative.startsWith('..') || !(await stat(file)).isFile()) {
-      throw new Blocked('上传文件必须属于测试附件目录');
-    }
+    const file=await fixtureFile(this.config.fixtureDir,step.value);
     const root = await control.target();
     const timeout = this.config.timeoutMs;
     const input = await one(root.locator(':scope:is(input[type=file]),input[type=file]'),'上传控件',timeout);
@@ -483,7 +689,9 @@ export class BrowserDriver {
     // marker for the expected file is allowed to satisfy this step.
     const ready = selector
       ? root.locator(selector.replaceAll('{{filename}}',()=>quoted(basename)))
-      : root.locator('.ant-upload-list-item-done').filter({hasText:basename});
+      : await input.evaluate(el=>el.classList.contains('react-fine-uploader-file-input'))
+        ? uploadedFile(root,basename)
+        : root.locator('.ant-upload-list-item-done').filter({hasText:basename});
     if (await filename.count() || await ready.filter({visible:true}).count()) {
       throw new Blocked('目标附件或完成标记已经存在，请配置当前修订的唯一上传目标');
     }
@@ -497,9 +705,15 @@ export class BrowserDriver {
   }
 
   private async preview(role:string, step:UiStep, control:Component) {
-    const selector = this.config.components[step.component]?.readySelector;
+    const spec=previewBinding(this.config.components,step.component);
+    const selector = spec?.readySelector;
     if (!selector) throw new Blocked('需要预览正文加载完成标识 readySelector');
     const {context,page} = this.sessions.get(role);
+    if(!this.config.components[step.component]){
+      if(!step.guards?.some(g=>['fileCode','recordId'].includes(g.component)&&g.value.trim()))
+        throw new Blocked('主文件预览须核对原文件编号或主单主键');
+      return previewDocument(page,this.config.timeoutMs,this.sessions.check,()=>this.verify(role,step));
+    }
     const started = new Set(context.pages());
     const loaded = async (frame:Frame) => {
       if (frame.url()==='about:blank') return false;
@@ -550,19 +764,26 @@ export class BrowserDriver {
   }
 
   @tabAction
-  async execute(role:string,step:UiStep,signal?:Locator,external?:ReceiptWatch):Promise<string|void> {
+  async execute(role:string,step:UiStep,signal?:WriteSignal,external?:ReceiptWatch):Promise<string|void> {
     const session=await this.sessions.stepSession(role);
     const {page} = this.sessions.get(role);
     const {component:key,action} = step;
     if (action === 'open') {
       const target = this.config.pages[key];
+      if(menuEntry(key)?.requiresRow)throw new Blocked('须先按本单业务键唯一定位数据行：'+key);
+      const module=step.flow&&(key==='taskMonitor'||key==='todo')?(step.flow==='recordApply'?'rms':'dms'):undefined;
+      if(!target&&!step.write&&!step.guards?.length&&hasMenuPath(key,module)){
+        const title=key==='taskMonitor'?'任务监控':key==='todo'?'我的待办':undefined;
+        await this.openMenu(role,key,title,module);
+        return;
+      }
       if (!target) throw new Blocked('未登记页面入口：'+key);
       const url = new URL(target,this.config.baseUrl).href;
       this.sessions.check(url);
       if (step.guards?.length) await this.verify(role,step);
       const ready=this.config.components[key]?.readySelector;
       if(ready && page.url()===url && await page.locator(ready).filter({visible:true}).count()===1)return;
-      if(this.audit||this.roleAudits)await this.assertClean(role);
+      if(this.sessions.editors.has(page)||this.audit||this.roleAudits)await this.assertClean(role);
       const menu=menuEntry(key);
       if(spaAddress(page.url(),url,menu)){
         await this.assertClean(role);
@@ -576,6 +797,9 @@ export class BrowserDriver {
     }
     const seen = this.seen.get(page) ?? new Set<string>();
     this.seen.set(page,seen);
+    if(action==='click'&&['menuItem','openForm'].includes(this.config.components[key]?.kind??'')){
+      await this.assertClean(role);
+    }
     const control = await this.resolve(page,key);
     const verify = () => this.verify(role,step);
     try {
@@ -585,7 +809,8 @@ export class BrowserDriver {
         const root=await control.target();
         if(action==='selectMember'||action==='selectDepartment'){
           if(!step.value)throw new Blocked('缺少人员或部门目标');
-          await selectIdentity(frame,root,spec,step.value,this.config.timeoutMs,verify,undefined,action==='selectDepartment');
+          await selectIdentity(frame,root,spec,step.value,this.config.timeoutMs,verify,undefined,
+            action==='selectDepartment',action==='selectMember'&&!!step.node);
         }else await tableAction(frame,root,spec,step,this.config.timeoutMs,verify);
       }else if (action.startsWith('assert') || action==='wait' || action==='capture') {
         if (step.guards?.length) await verify();
@@ -610,22 +835,29 @@ export class BrowserDriver {
           throw new Blocked('无法确认审计弹窗归属');
         let watch=external;
         try{
+          // Resolve in the original frame: saving can destroy the button's dialog.
+          const receipt=step.write?control.readySignal():undefined;
+          let expected=signal;
           await control.interact(step,async()=>{
             await verify();
-            if(step.write&&action==='click')watch??=await this.watchReceipt(role,step);
+            if(step.write&&action==='click'){
+              watch??=await this.watchReceipt(role,step);
+              if(audit&&receipt&&(!signal||'lookup' in signal)){
+                if(!await receipt.first().isVisible())expected=receipt;
+                else if(!signal)expected=await watch.watchExisting(receipt);
+              }
+              if(audit)checkAuditActive(audit);
+              watch.beginWrite();
+            }
           });
-          let receipt:Locator|undefined;
-          if(step.write&&spec.readySelector){
-            const {frame}=await scopeOf(page,spec,this.config,this.sessions.check);
-            receipt=frame.locator(spec.readySelector).filter({visible:true});
+          if(audit&&watch){
+            if(spec.auditActivity||await waitForAudit(page,audit,watch,this.config.timeoutMs,expected))
+              await handleAudit(page,undefined,audit,this.config.timeoutMs,verify,this.sessions.check,expected,watch);
           }
-          const observe=<T>(reading:Promise<T>)=>watch?watch.wait(reading):reading;
-          if(audit){
-            const waitForDialog=receipt?this.config.timeoutMs:Math.min(800,this.config.timeoutMs);
-            if(spec.auditActivity||await observe(auditPresent(page,waitForDialog,receipt??signal)))
-              await handleAudit(page,undefined,audit,this.config.timeoutMs,verify,this.sessions.check,receipt??signal,watch);
+          if(receipt){
+            const proof=one(receipt,'保存回执：'+key,this.config.timeoutMs);
+            await (watch?watch.wait(proof):proof);
           }
-          if(receipt)await observe(one(receipt,'保存回执：'+key,this.config.timeoutMs));
         }finally{if(!external)await watch?.close()}
       }
       if (['menuItem','openForm','filePicker'].includes(this.config.components[key]?.kind ?? '')) {

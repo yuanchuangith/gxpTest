@@ -3,7 +3,7 @@ import type { Progress } from './progress.js';
 /** Saved views retain lane labels and diagnostics, but never subscription data. */
 export function snapshot(saved?:Progress){
   return JSON.stringify(saved??null,(key,value)=>{
-    if(/^(?:identity|accounts?|views|viewer|handoffs?|control|password|token|cookie|authorization|secret|credentials)$/i.test(key))return undefined;
+    if(/^(?:identity|accounts?|views|viewer|monitor|handoffs?|control|password|token|cookie|authorization|secret|credentials)$/i.test(key))return undefined;
     if(typeof value!=='string')return value;
     return value.replace(/(?:\b(?:token|password|authorization|secret|cookie|identity|account)\b|密码|验证码|账号)\s*[:=：].*$/gim,'[已隐藏]');
   }).replaceAll('<','\\u003c');
@@ -46,22 +46,50 @@ function parallelSummary(data,duration){
 }
 `;
 
-/** Shared by the two local progress pages, never embedded in files. */
+/** Shared by the local dashboards, never embedded in files. */
 export const viewerStyles=`
 #viewer{margin:20px 0;overflow:hidden}
 #viewer [hidden],#viewer[hidden]{display:none!important}
-#viewer .viewer-bar,#viewer h2,#views,#viewer-toggle{display:flex;align-items:center;gap:10px}
+#viewer .viewer-bar,#viewer h2,#views,#viewer-toggle,#viewer-fullscreen{display:flex;align-items:center;gap:10px}
 #viewer .viewer-bar{padding:12px 20px;gap:16px;flex-wrap:wrap}
 #viewer h2{font-size:16px;margin-right:auto;white-space:nowrap}
 #viewer h2 svg{color:var(--teal);width:21px;height:21px}
 #viewer button{border:0;border-radius:7px;padding:8px 14px;line-height:1.45;font-size:14px;font-weight:600;white-space:nowrap}
 #viewer button:focus-visible{outline:3px solid #ffb949;outline-offset:2px}
+#viewer[data-status-only]{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}
+#browser-states{border-top:1px solid #e5eceb}
+#viewer[data-status-only] #browser-states{border:0;border-left:1px solid #e5eceb}
+.browser-state{display:flex;align-items:baseline;gap:5px 18px;padding:12px 20px;font-size:14px;color:#415e64;overflow-wrap:anywhere}
+.browser-state+.browser-state{border-top:1px solid #e5eceb}
+.browser-state strong{display:flex;align-items:center;gap:9px;flex-shrink:0;color:#326059}
+.browser-state strong:before{content:"";width:8px;height:8px;flex-shrink:0;border-radius:50%;background:#709592}
+.browser-state code{font:600 14px/1.45 Consolas,monospace;color:var(--ink)}
+.browser-state p{flex:1}
+.browser-state span{color:var(--ink);margin-left:.55em;font-weight:550}
+.browser-state:is([data-stage=ready],[data-stage=visible],[data-stage=signedIn]) strong:before{background:#08967d;box-shadow:0 0 0 4px #dff4ef}
+.browser-state:is([data-stage=login],[data-stage=identity],[data-stage=launching]) strong:before{
+  width:12px;height:12px;border:2px solid #c4e7e1;border-top-color:var(--teal);background:none;animation:handover 1s linear infinite}
+.browser-state:has(span):not([data-stage=native]){background:#fff9ef}
+.browser-state:has(span):not([data-stage=native]) strong{color:#85500b}
+.browser-state:has(span):not([data-stage=native]) strong:before{background:#dc8f1c}
+.browser-state:is([data-stage=blocked],[data-stage=missing],[data-stage=unrecognized],[data-stage=conflict],[data-stage=unverified]) strong:before{background:#c34737}
+#reconnect{padding:14px 20px;font-size:14px;color:#784809;background:#fff8eb}
+#reconnect strong{font-size:15px}
+#reconnect div{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-top:10px}
+#reconnect code{color:var(--ink);font:14px/1.45 Consolas,monospace;overflow-wrap:anywhere;user-select:all}
+#reconnect button{color:#fff;background:#834f09}
+#reconnect button:hover{background:#673e06}
+#viewer[data-offline]>:not(#reconnect){display:none}
 #viewer-toggle{background:var(--teal);color:white}
 #viewer-toggle:hover{background:#00594f}
 #viewer-toggle[aria-expanded=true]{background:#eff5f4;color:#23534f}
 #viewer-toggle[aria-expanded=true]:hover{background:#dcece9}
 #viewer-toggle svg{width:14px;height:14px}
 #viewer-toggle[aria-expanded=false] .stop,#viewer-toggle[aria-expanded=true] .play{display:none}
+#viewer #viewer-fullscreen{gap:7px;box-shadow:inset 0 0 0 1px #cfdfdd;background:white;color:var(--teal)}
+#viewer #viewer-fullscreen:hover{background:#eff5f4}
+#viewer-fullscreen[aria-pressed=false] .shrink,#viewer-fullscreen[aria-pressed=true] .enlarge{display:none}
+#fullscreen-error{background:#fff7e8;color:#774708;padding:10px 20px;font-size:14px}
 #views{background:#eff5f4;padding:3px;border-radius:9px;gap:2px;max-width:100%;flex-wrap:wrap}
 #views button{font:600 14px/1.45 Consolas,monospace;color:#526b70;padding:5px 14px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 #views button[aria-pressed=true]{background:white;color:var(--teal);box-shadow:0 1px 3px #092e2821}
@@ -101,14 +129,34 @@ export const viewerStyles=`
 #control-dock[data-phase=other] #control-label::before{background:#dae9e9}
 #control-dock[data-phase=stopping] #control-label::before,#control-dock[data-phase=returning] #control-label::before{
   width:12px;height:12px;border:2px solid #ffffff4a;border-top-color:#bfffee;background:none;animation:handover 1s linear infinite}
+#viewer:fullscreen{display:flex;flex-direction:column;margin:0;background:#102629;color:#effbf8;border:0;border-radius:0}
+#viewer:fullscreen .viewer-bar{padding-block:9px;background:#163336;border-bottom:1px solid #ffffff1a}
+#viewer:fullscreen h2 svg{color:#86e5ca}
+#viewer:fullscreen #views{background:#0d2427}
+#viewer:fullscreen #views button{color:#c1e2de}
+#viewer:fullscreen #views button[aria-pressed=true]{color:#093e36;background:#b9f4e3}
+#viewer:fullscreen :is(#viewer-fullscreen,#viewer-toggle){background:#29494b;color:#f3ffff;box-shadow:none}
+#viewer:fullscreen :is(#viewer-fullscreen,#viewer-toggle):hover{background:#396262}
+#viewer:fullscreen #browser-states,#viewer:fullscreen #watching:not(:has(#control-note:not([hidden]))){display:none}
+#viewer:fullscreen #handoffs{max-height:25vh;overflow:auto}
+#viewer:fullscreen #monitor{flex:1;min-height:0;container-type:size;grid-template:minmax(0,1fr)/minmax(0,1fr)}
+/* Size the image box to the actual pixels, not the surrounding letterbox.
+   Pointer, wheel and drag coordinates all use this same rectangle. */
+#viewer:fullscreen #monitor img{width:min(100cqw,calc(100cqh * var(--ratio)));height:auto;max-height:100%}
 @keyframes handover{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){#control-dock #control-label::before{animation:none!important}}
+@media(prefers-reduced-motion:reduce){#control-dock #control-label::before,.browser-state strong:before{animation:none!important}}
 @media(max-width:920px){
   #views{order:3;width:100%}
   #views button{flex:1;text-align:center}
 }
 @media(max-width:680px){
   #viewer{margin:13px 0}
+  #viewer[data-status-only]{display:block}
+  #viewer[data-status-only] #browser-states{border:0;border-top:1px solid #e5eceb}
+  .browser-state,#reconnect{padding:10px 13px}
+  .browser-state{flex-wrap:wrap;gap:5px 12px}
+  .browser-state p{flex:1 0 100%}
+  .browser-state span{display:block;margin:2px 0 0}
   #viewer .viewer-bar{padding:10px 13px;flex-wrap:wrap;gap:10px}
   #viewer h2{font-size:15px;gap:7px}
   #viewer button{padding:8px 10px;font-size:13px}
@@ -125,6 +173,7 @@ export const viewerStyles=`
   #monitor[data-interactive]{padding-bottom:68px}
   #viewer #typing{padding:8px}
 }
+@media(max-width:460px){#viewer-fullscreen span{display:none}}
 @media(max-width:360px){
   #control-dock[data-phase=human] #control-label{display:none}
   #control-dock #control-label{white-space:normal}
@@ -136,10 +185,23 @@ export const viewer=`
   <div class="viewer-bar">
     <h2><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="3.5" width="20" height="14" rx="2"/><path d="M12 18v3M8 21h8"/></svg><span>实时只读画面</span></h2>
     <div id="views" role="group" aria-label="测试账号视角" hidden></div>
+    <button id="viewer-fullscreen" type="button" aria-controls="monitor" aria-label="全屏" aria-pressed="false" hidden>
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2">
+        <path class="enlarge" d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/>
+        <path class="shrink" d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/>
+      </svg>
+      <span>全屏</span>
+    </button>
     <button id="viewer-toggle" type="button" aria-controls="monitor" aria-expanded="false">
       <svg aria-hidden="true" fill="currentColor" viewBox="0 0 16 16"><path class="play" d="M3 1L15 8 3 15Z"/><rect class="stop" x="2" y="2" width="12" height="12" rx="2"/></svg>
       <span>开启实时画面</span>
     </button>
+  </div>
+  <div id="fullscreen-error" role="status" hidden></div>
+  <div id="browser-states" role="status" hidden></div>
+  <div id="reconnect" role="status" hidden>
+    <strong></strong><p></p>
+    <div><code></code><button type="button">复制查询</button></div>
   </div>
   <div id="handoffs" aria-live="polite"></div>
   <div id="watching" hidden><b></b><span></span></div>
@@ -161,21 +223,72 @@ export const viewer=`
 </section>`;
 
 export const viewerScript=String.raw`
-const updateViewer=(()=>{
+const {updateViewer,watchProgress,detachViewer,chooseViewer}=(()=>{
   const byId=id=>document.getElementById(id);
   const panel=byId('viewer'),toggle=byId('viewer-toggle'),views=byId('views'),monitor=byId('monitor');
+  const fullscreen=byId('viewer-fullscreen'),fullError=byId('fullscreen-error');
   const photo=monitor.querySelector('img'),note=monitor.querySelector('p'),watching=byId('watching');
   const handoffs=byId('handoffs'),dock=byId('control-dock'),dockLabel=byId('control-label');
+  const states=byId('browser-states'),reconnect=byId('reconnect');
   const status=document.createElement('span');
   status.id='control-note';status.setAttribute('role','status');
   const action=byId('control-action'),keyboard=byId('type-target'),typing=byId('typing');
-  let stream,selected,data,viewKey,handoffKey;
+  let stream,selected,data,viewKey,handoffKey,stateKey,streamReadOnly;
   let control,frameReady=false,pending,posting=false,pointer,tap,composing=false;
+  const app=location.pathname.startsWith('/app/');
+  const preference='gxp.live';
+  let resume=false,switched=false,focused=false,openOnce=false;
+  if(app)try{resume=localStorage.getItem(preference)==='true'}catch{}
   const queue=[];
-  const active=()=>frameReady&&!monitor.hidden&&!document.hidden&&!!stream;
+  const readOnly=()=>data?.views?.find(v=>v.account===selected)?.readOnly;
+  const privateView=()=>app&&selected&&data.monitor?.some(s=>s.account===selected&&!['ready','visible','closed'].includes(s.stage));
+  const active=()=>frameReady&&!monitor.hidden&&!document.hidden&&!!stream&&!readOnly();
   const mine=()=>control?.phase==='human'&&control.mine;
   const editable=()=>active()&&mine()&&!pending;
-  const address=()=>location.pathname+'/live/'+encodeURIComponent(selected);
+  const address=(suffix='')=>location.pathname+'/live/'+encodeURIComponent(selected)+suffix+
+    (app?'?task='+encodeURIComponent(data.id):'');
+
+  // Native fullscreen belongs to this panel, never to the remote page. A
+  // delayed permission grant must not reopen a hidden or replaced stream.
+  let wantFull=false,localEscape=false,ratio;
+  const full=()=>document.fullscreenElement===panel;
+  function syncFullscreen(){
+    const on=full(),label=on?'退出全屏':'全屏';
+    fullscreen.hidden=monitor.hidden;
+    fullscreen.disabled=!on&&!frameReady;
+    fullscreen.setAttribute('aria-label',label);
+    fullscreen.setAttribute('aria-pressed',String(on));
+    fullscreen.title=on?'退出全屏（Esc）':'全屏';
+    fullscreen.querySelector('span').textContent=label;
+  }
+  function leaveFullscreen(){
+    wantFull=false;
+    fullError.hidden=true;
+    if(full())document.exitFullscreen().catch(()=>{
+      if(full()){fullError.textContent='请按 Esc 退出全屏。';fullError.hidden=false}
+    });
+  }
+  fullscreen.onclick=async()=>{
+    if(full())return leaveFullscreen();
+    wantFull=true;fullError.hidden=true;
+    try{await panel.requestFullscreen()}
+    catch{
+      if(wantFull){fullError.textContent='无法进入全屏，请检查浏览器的全屏权限。';fullError.hidden=false}
+      wantFull=false;
+    }
+  };
+  document.addEventListener('fullscreenchange',()=>{
+    if(full()&&(!wantFull||monitor.hidden||document.hidden))leaveFullscreen();
+    if(!full())wantFull=false;
+    syncFullscreen();
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Escape')return;
+    if(!event.repeat)localEscape=full();
+    if(!localEscape)return;
+    event.preventDefault();event.stopPropagation();
+    if(!event.repeat)leaveFullscreen();
+  },true);
 
   // The SSE grant, not a successful POST, determines who owns the page.
   function resetInput(){
@@ -185,6 +298,7 @@ const updateViewer=(()=>{
     composing=false;keyboard.value='';keyboard.blur();
   }
   function paint(){
+    syncFullscreen();
     const phase=active()&&control?(pending||(control.phase==='human'&&!mine()?'other':control.phase)):'';
     const text={
       ai:['','Stop · 停止 AI',''],
@@ -195,9 +309,9 @@ const updateViewer=(()=>{
       other:['另一看板正在操作','','当前为只读'],
       returning:['正在交还 AI','','']
     }[phase]||['','',''];
-    const title=data?.canControl||control||data?.handoffs?.length?'实时画面':'实时只读画面';
+    const title=!data?.views?.length?'浏览器状态':!readOnly()&&(data.canControl||control)?'实时画面':'实时只读画面';
     panel.querySelector('h2 span').textContent=title;
-    panel.setAttribute('aria-label',title);
+    panel.setAttribute('aria-label',reconnect.hidden?title:'重新连接看板');
     photo.alt=editable()?'由你操作的测试页面':'实时只读画面';
     monitor.toggleAttribute('data-interactive',!!phase);
     monitor.toggleAttribute('data-human',editable());
@@ -222,7 +336,7 @@ const updateViewer=(()=>{
         const command=queue.shift();
         let code;
         try{
-          const reply=await fetch(address()+'/control',{
+          const reply=await fetch(address('/control'),{
             method:'POST',redirect:'error',cache:'no-store',referrerPolicy:'origin',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({viewer:grant.viewer,revision:grant.revision,...command})
           });
@@ -371,21 +485,27 @@ const updateViewer=(()=>{
     photo.hidden=true;photo.removeAttribute('src');
     note.textContent=message;note.hidden=false;
   }
-  function stop(message=''){
+  function stop(message='',switching=false){
+    if(!switching)leaveFullscreen();
     stream?.close();stream=control=pending=undefined;
     clear(message);
   }
   photo.onload=()=>{
-    if(photo.hidden||frameReady||!stream)return;
+    if(photo.hidden||!stream)return;
+    const actual=photo.naturalWidth/photo.naturalHeight;
+    if(actual!==ratio){ratio=actual;photo.style.setProperty('--ratio',String(actual))}
+    if(frameReady)return;
     frameReady=true;paint();
   };
-  photo.onerror=()=>clear('暂时无法显示画面');
+  photo.onerror=()=>{leaveFullscreen();clear('暂时无法显示画面')};
   function connect(){
-    stop('正在连接画面…');
-    if(!selected||monitor.hidden||document.hidden)return;
+    const visible=!!selected&&!monitor.hidden&&!document.hidden;
+    stop('正在连接画面…',visible);
+    if(!visible)return;
+    streamReadOnly=readOnly();
     const source=stream=new EventSource(address());
     source.addEventListener('control',event=>{
-      if(source!==stream)return;
+      if(source!==stream||readOnly())return;
       const message=JSON.parse(event.data);
       if(message.viewer===control?.viewer&&message.revision<=control.revision)return;
       resetInput();
@@ -396,6 +516,9 @@ const updateViewer=(()=>{
       if(source!==stream)return;
       const message=JSON.parse(event.data);
       if(message.state==='switched'){
+        // Another viewer chose a different account. A progress update must
+        // never steal that stream back automatically.
+        switched=true;
         expand(false);
         watching.querySelector('b').textContent='';
         watching.querySelector('span').textContent='另一看板已切换视角，可重新开启。';
@@ -403,10 +526,14 @@ const updateViewer=(()=>{
       }else if(message.state==='frame'){
         photo.src='data:image/jpeg;base64,'+message.jpeg;
         note.hidden=true;photo.hidden=false;
-      }else clear(message.state==='hidden'?'登录认证中（画面已隐藏）':'等待当前账号进入业务页面');
+      }else{
+        if(message.state==='hidden')leaveFullscreen();
+        clear(message.state==='hidden'?'登录认证中（画面已隐藏）':'等待当前账号进入业务页面');
+      }
     };
     source.onerror=()=>{
       if(source!==stream)return;
+      leaveFullscreen();
       control=pending=undefined;
       clear(source.readyState===EventSource.CLOSED?'画面已断开':'正在重新连接画面…');
     };
@@ -431,7 +558,35 @@ const updateViewer=(()=>{
     if(open)connect();else stop();
     requests();
   }
-  toggle.onclick=()=>expand(monitor.hidden);
+  toggle.onclick=()=>{
+    const open=monitor.hidden;
+    switched=openOnce=false;
+    if(app){
+      resume=open;
+      try{
+        if(open)localStorage.setItem(preference,'true');
+        else localStorage.removeItem(preference);
+      }catch{} // The current window can still watch with storage disabled.
+    }
+    expand(open);
+  };
+  function resumeIfReady(){
+    if(data&&(openOnce||resume)&&!switched&&!document.hidden&&monitor.hidden&&selected&&!toggle.disabled){
+      openOnce=false;
+      expand(true);
+    }
+  }
+  // Selecting a tile is a one-time request for exactly this account. It
+  // neither enables auto-follow nor falls through to another lane on login.
+  function chooseViewer(account,open){
+    selected=account;focused=true;openOnce=open;
+  }
+  function detachViewer(){
+    if(data)expand(false);
+    data=viewKey=stateKey=handoffKey=undefined;
+    panel.hidden=true;
+    switched=focused=openOnce=false;
+  }
   function select(account){
     selected=account;
     for(const button of views.children)button.setAttribute('aria-pressed',String(button.dataset.account===selected));
@@ -441,7 +596,7 @@ const updateViewer=(()=>{
     const changes=data.handoffs||[];
     const locked=changes.find(item=>item.phase!=='waiting');
     const disabled=account=>!!locked&&locked.account!==account;
-    toggle.disabled=monitor.hidden&&(!selected||disabled(selected));
+    toggle.disabled=monitor.hidden&&(!data.views?.some(v=>v.account===selected)||disabled(selected)||privateView());
     for(const button of views.children)button.disabled=disabled(button.dataset.account);
     const key=JSON.stringify([changes,selected,monitor.hidden,viewKey]);
     if(key===handoffKey)return;
@@ -470,12 +625,46 @@ const updateViewer=(()=>{
       handoffs.append(card);
     }
   }
-  document.addEventListener('visibilitychange',connect);
+  function showStates(){
+    const entries=data.monitor||[];
+    const key=JSON.stringify(entries);
+    if(key===stateKey)return;
+    stateKey=key;
+    states.hidden=!entries.length;
+    states.replaceChildren(...entries.map(({stage,label,lane,account,detail,action})=>{
+      const row=document.createElement('div'),title=document.createElement('strong');
+      row.dataset.stage=stage;row.className='browser-state';
+      title.textContent=label;row.append(title);
+      if(lane||account){
+        const identity=document.createElement('code');
+        identity.textContent=[lane,account].filter(Boolean).join(' · ');row.append(identity);
+      }
+      const text=document.createElement('p');
+      text.textContent=detail;
+      if(action){
+        const hint=document.createElement('span');
+        hint.textContent=action;text.append(hint);
+      }
+      row.append(text);
+      return row;
+    }));
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden||!monitor.hidden)connect();
+    else resumeIfReady();
+  });
   window.addEventListener('pagehide',()=>stop());
-  return progress=>{
+  function updateViewer(progress){
     data=progress;
     const choices=data.views||[];
-    panel.hidden=!choices.length&&!data.handoffs?.length;
+    // A challenge in one lane must not silently open another account's
+    // screen. Keep the chosen account in memory until its binding returns.
+    const paused=privateView()||focused&&!choices.some(v=>v.account===selected);
+    if(paused&&!monitor.hidden)expand(false);
+    showStates();
+    toggle.hidden=!choices.length;
+    panel.hidden=toggle.hidden&&states.hidden&&!data.handoffs?.length;
+    panel.toggleAttribute('data-status-only',toggle.hidden&&!data.handoffs?.length);
     const key=JSON.stringify(choices);
     if(key!==viewKey){
       viewKey=key;
@@ -484,17 +673,61 @@ const updateViewer=(()=>{
         button.type='button';button.dataset.account=account;
         button.textContent=lane?lane+' · '+account:account;
         button.setAttribute('aria-pressed',String(account===selected));
-        button.onclick=()=>{if(selected!==account)select(account)};
+        button.onclick=()=>{if(selected!==account){select(account);resumeIfReady()}};
         return button;
       }));
       if(!choices.some(v=>v.account===selected)){
         if(!monitor.hidden)expand(false);
-        select(choices[0]?.account);
-      }
-      views.hidden=monitor.hidden&&!choices.some(v=>v.lane);
+        if(!paused)select(choices[0]?.account);
+      }else if(stream&&streamReadOnly!==readOnly())connect();
+      views.hidden=!choices.length||monitor.hidden&&!paused&&!choices.some(v=>v.lane);
     }
     if(!monitor.hidden)describe();
-    requests();
+    requests();resumeIfReady();
+  }
+
+  // Only the public task reference can be copied. The URL is a local capability.
+  const copy=reconnect.querySelector('button'),query=reconnect.querySelector('code');
+  copy.onclick=async()=>{
+    try{
+      await navigator.clipboard.writeText(query.textContent);
+      copy.textContent='已复制';
+    }catch{
+      getSelection().selectAllChildren(query);
+      copy.textContent='已选中，请手动复制';
+    }
   };
+  function watchProgress(source,current=()=>true){
+    for(const name of ['monitor','handoffs','views'])source.addEventListener(name,event=>{
+      if(!current()||!data)return;
+      data[name]=JSON.parse(event.data);
+      updateViewer(data);
+    });
+    if(app)return;
+    source.addEventListener('error',()=>{
+      if(!monitor.hidden)expand(false);
+      if(['FINISHED','STOPPED'].includes(data?.status))return;
+      const closed=source.readyState===EventSource.CLOSED;
+      if(!reconnect.hidden&&!closed)return;
+      panel.hidden=reconnect.hidden=false;
+      panel.removeAttribute('data-status-only');
+      panel.setAttribute('data-offline','');
+      panel.setAttribute('aria-label','重新连接看板');
+      reconnect.querySelector('strong').textContent=closed?'看板地址已失效':'看板连接中断';
+      reconnect.querySelector('p').textContent=(closed?'':'正在自动重连。')+(data?
+        '若服务已重启，请把下方查询发到原对话，获取新的看板链接。':'请回到原对话，按原任务编号获取新的看板链接。');
+      query.parentElement.hidden=!data;
+      if(!data)return;
+      const key=data.planId?'planId':data.checklist?'taskId':data.mode==='native'?'traceId':'runId';
+      query.textContent='get_test_progress({'+key+':'+JSON.stringify(data.planId||data.id)+'})';
+    });
+    source.addEventListener('open',()=>{
+      if(reconnect.hidden)return;
+      panel.removeAttribute('data-offline');
+      reconnect.hidden=true;copy.textContent='复制查询';
+      if(data){updateViewer(data);paint()}
+    });
+  }
+  return {updateViewer,watchProgress,detachViewer,chooseViewer};
 })();
 `;

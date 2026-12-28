@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
+import { TabControl } from '../src/browser/control.js';
+import { dashboard } from '../src/daemon/dashboard.js';
 import { taskDashboard } from '../src/daemon/task-dashboard.js';
 import { ProgressHub, type Progress } from '../src/daemon/progress.js';
 import type { LiveFrame } from '../src/browser/live.js';
@@ -47,6 +49,62 @@ function fixture():Progress {
       summary:{requirements:6,scenarios:12,rules:8,actions:['aI0sWVQt','M7eIkGdT']}}
   };
 }
+
+it('异常按原因筛选，共同阻塞可双向定位，诊断不重复，复用结果不记为异常',async()=>{
+  const data=fixture();
+  const preview=process.env.TASK_DASHBOARD_PREVIEW;
+  const blocked=data.cases[2],failed=data.cases[5],downstream=data.cases[8];
+  const diagnostic={kind:'error' as const,summary:blocked.reason!,at:data.updated,path:'diagnostics/step-1.json'};
+  data.checklist!.recipes={[blocked.id]:{role:'drafter',expect:'核对原单',procedure:[],calibration:[blocked.reason!,'独立设置']}};
+  Object.assign(blocked,{cause:'navigation',activity:'executed',diagnostic});
+  Object.assign(failed,{cause:'business',activity:'executed'});
+  Object.assign(data.cases[0],{diagnostic,reused:true,activity:'reused'});
+  Object.assign(data.cases[6],{cause:'evidence'});
+  Object.assign(downstream,{status:'BLOCKED',reason:'前置分支未通过：A3',cause:'dependency',activity:'notDispatched',
+    blockedBy:{branchId:blocked.id,gate:'branch'}});
+  data.counts.BLOCKED++;data.counts.PENDING--;
+  data.checklist!.breakdown={
+    activity:{executed:4,dispatched:1,notDispatched:4,reused:1,report:0},
+    causes:[
+      {kind:'business',label:'业务不符合',count:1,branches:[failed.id]},
+      {kind:'navigation',label:'页面定位',count:1,branches:[blocked.id]},
+      {kind:'dependency',label:'上游阻塞',count:1,branches:[downstream.id]},
+      {kind:'evidence',label:'证据不足',count:1,branches:['C6.2']}
+    ],blockers:[{id:'A3',affected:1,branches:[downstream.id]}]
+  };
+  data.checklist!.preparation={agreed:3,returned:1,created:2,reused:1,maxCreates:4,
+    current:{stage:'S03.qa',index:3,total:6},pending:'部门审核'};
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  try{
+    const page=await browser.newPage({viewport:{width:1340,height:1050}});
+    await page.setContent(taskDashboard(data));
+    await page.locator('#tab-issues').click();
+    expect(await page.locator('.entry').count()).toBe(4);
+    expect(await page.locator('.entry').first().innerText()).toContain('影响 1 个下游分支');
+    expect(await page.locator('.entry').first().getByText(blocked.reason!,{exact:true}).count()).toBe(1);
+    expect(await page.locator('.diagnosis p').innerText()).toBe(blocked.reason);
+    const first=await page.locator('.entry').first().innerText();
+    expect(first.split(blocked.reason!)).toHaveLength(2);
+    expect(first).toContain('专用执行前置：独立设置');
+    expect(await page.locator('#current').innerText()).toContain('同意 3 · 退回 1');
+    if(preview)await page.screenshot({path:join(preview,'gxp-task-causes.png')});
+    await page.locator('#causes button').filter({hasText:'页面定位'}).click();
+    expect(await page.locator('.entry').count()).toBe(1);
+    await page.locator('.detail .root').click();
+    expect(await page.locator('.entry').innerText()).toContain('未派发');
+    await page.locator('.detail .root').click();
+    expect(await page.locator('.branch[aria-expanded=true]').innerText()).toContain('A3');
+    await page.setViewportSize({width:393,height:852});
+    await page.locator('#tab-issues').click();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(393);
+    if(preview)await page.screenshot({path:join(preview,'gxp-causes-mobile.png')});
+    await page.goto('about:blank');
+    await page.setContent(taskDashboard({...data,status:'FINISHED',current:undefined}));
+    expect(await page.locator('#baseline').innerText()).toBe('当前结论');
+    expect(await page.locator('#legend button').filter({hasText:'通过'}).locator('b').innerText()).toBe('2');
+    expect(await page.locator('#current').innerText()).toContain(failed.id);
+  }finally{await browser.close()}
+},25000);
 
 it('renders a safe task snapshot and handles live updates, reconnect, filters and narrow layout',async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
@@ -133,7 +191,7 @@ it('renders a safe task snapshot and handles live updates, reconnect, filters an
     delete data.checklist!.warning;delete data.checklist!.pending;
     Object.assign(data.metrics,{batchCalls:3,batchSteps:16,mappingHits:8,fallbackCount:0,auditCount:2});
     hub.publish(data);
-    await page.getByText('等待操作组',{exact:true}).waitFor();
+    await page.locator('#current').getByText('等待操作组',{exact:true}).waitFor();
     expect(await page.locator('#current').innerText()).toContain('本机 Playwright 批处理');
     expect(await page.locator('.usage').last().locator('dd').allInnerTexts()).toEqual(['3','16','8','0','2']);
     if(previews)await page.screenshot({path:join(previews,'gxp-batches.png')});
@@ -233,3 +291,88 @@ it('两类看板按需开画面，认证时清屏，切账号、收起、刷新�
     await active();
   } finally {hub.close();await browser.close()}
 },20000);
+
+it('看板从规划持续显示到认证、原生和断线，恢复查询只含原编号',async()=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const previews=process.env.TASK_DASHBOARD_PREVIEW;
+  const subscriptions=new Set<string>();
+  let jpeg='';
+  const hub=new ProgressHub(undefined,(_id,account,send)=>{
+    subscriptions.add(account);send({state:'frame',jpeg});
+    return ()=>{subscriptions.delete(account)};
+  },new TabControl(()=>undefined,()=>undefined,'#user'));
+  const task={...fixture(),status:'PLANNED',phase:'等待启动',current:undefined,lanes:[]};
+  const plan={...task,id:'plan',planId:'plan',checklist:undefined,mode:'dedicated'};
+  const promoted={...plan,id:'preview2',planId:'preview2'};
+  const run={...plan,id:'batch',planId:undefined,status:'RUNNING'};
+  const trace={...run,id:'trace',mode:'native',status:'OBSERVING'};
+  const errors:string[]=[];
+  const pages=[];
+  try{
+    for(const data of [task,plan,promoted,trace]){
+      const page=await browser.newPage({viewport:{width:1280,height:920}});
+      page.setDefaultTimeout(5000);
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.goto((await hub.url(data))!);
+      await page.locator('#browser-states strong').waitFor();
+      expect(await page.locator('#viewer-toggle').isVisible()).toBe(false);
+      pages.push(page);
+    }
+    const page=pages[0],states=page.locator('#browser-states');
+    expect(await states.innerText()).toContain('计划已生成');
+    expect(await pages[1].locator('#id-label').innerText()).toBe('计划标识');
+    hub.attach(promoted.id,run);
+    await pages[2].getByText('批次标识').waitFor();
+    const active={...task,status:'RUNNING',phase:'核实起草会话',seq:task.seq+1,current:'A4.children'};
+    hub.publish(active);
+    const signal={role:'drafter',account:'yuan1',headless:true};
+    for(const stage of ['launching','login','identity','challenge'] as const){
+      hub.session(task.id,{...signal,stage});
+      await states.locator('[data-stage="'+stage+'"]').waitFor();
+      expect(await page.locator('#monitor').isVisible()).toBe(false);
+    }
+    expect(await states.innerText()).toContain('本人');
+    if(previews)await page.screenshot({path:join(previews,'monitor-owner.png')});
+    await page.setViewportSize({width:390,height:844});
+    expect(await page.evaluate(()=>document.body.scrollWidth)).toBe(390);
+    if(previews)await page.screenshot({path:join(previews,'monitor-mobile.png')});
+    expect(subscriptions.size).toBe(0);
+    hub.publish({...active,seq:task.seq+2,
+      lanes:[{id:'W1',accounts:['yuan1'],branchId:'A4.children',step:'核对变更明细'}]});
+    hub.session(task.id,{...signal,headless:false,stage:'visible'},'A4.children','W1');
+    await states.getByText('W1 · yuan1').waitFor();
+    await page.locator('#viewer h2').getByText('实时只读画面').waitFor();
+    jpeg=(await page.screenshot({type:'jpeg'})).toString('base64');
+    await page.getByRole('button',{name:'开启实时画面'}).click();
+    const image=page.getByAltText('实时只读画面');
+    await image.waitFor();
+    expect([...subscriptions]).toEqual(['yuan1']);
+    hub.session(task.id,{...signal,headless:false,stage:'challenge'},'A4.children','W1');
+    await page.locator('#monitor').waitFor({state:'hidden'});
+    expect(await image.getAttribute('src')).toBeNull();
+    hub.publish({...active,status:'NEEDS_NATIVE',seq:task.seq+3,phase:'原生 · 核对正式版本'});
+    await states.getByText('原生浏览器').waitFor();
+    expect(await states.innerText()).toContain('原对话');
+    expect(subscriptions.size).toBe(0);
+    for(const html of [dashboard(task),taskDashboard(task)]){
+      expect(html).not.toMatch(/browser-states|复制查询|浏览器状态/);
+    }
+    hub.close();
+    const keys=[['taskId',task.id],['planId',plan.planId],['runId',run.id],['traceId',trace.id]];
+    for(const [i,view] of pages.entries()){
+      const query=view.locator('#reconnect code');
+      await query.waitFor();
+      const [key,id]=keys[i];
+      expect(await query.innerText()).toBe('get_test_progress({'+key+':"'+id+'"})');
+      expect(await view.getByRole('button',{name:'复制查询'}).isVisible()).toBe(true);
+    }
+    expect(await page.evaluate(()=>document.body.scrollWidth)).toBe(390);
+    if(previews)await page.screenshot({path:join(previews,'monitor-reconnect.png')});
+    // In a client without clipboard permission, the query remains selected.
+    await page.context().grantPermissions([]);
+    await page.getByRole('button',{name:'复制查询'}).click();
+    await page.getByText('已选中，请手动复制').waitFor();
+    expect(await page.evaluate(()=>getSelection()?.toString())).toBe(await page.locator('#reconnect code').innerText());
+    expect(errors).toEqual([]);
+  }finally{hub.close();await browser.close()}
+},25000);

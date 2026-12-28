@@ -34,8 +34,11 @@ describe('样板规划与路由',()=>{
     broken.calibrations![p.scenario].revision='changed';
     expect((await prepare(broken,req,data)).gaps).toEqual([]);
     delete broken.calibrations;
-    expect((await prepare(broken,req,data)).executionMode).toBe('native');
-    expect((await prepare(broken,{...req,host:'antigravity'},data)).executionMode).toBe('native');
+    for(const host of ['codex','antigravity'] as const){
+      const result=await prepare(broken,{...req,host},data);
+      expect(result.executionMode).toBe('dedicated');
+      expect(result.gaps.join()).toContain('calibrations');
+    }
     const other=await prepare(cfg,{...req,parameters:{...p,approverAccount:'notMe'}},data);
     expect(other.gaps.join()).toContain('其他审批人');
   });
@@ -47,6 +50,7 @@ describe('样板规划与路由',()=>{
     expect(()=>dms(['D1','T1','T1'])).toThrow('重复');
   });
   it.each(['codex','antigravity'] as const)('%s 保留显式选择的执行方式',host=>{
+    expect(routeFor(host,'dms-full')).toBe('dedicated');
     expect(routeFor(host,'dms-full','dedicated')).toBe('dedicated');
     expect(routeFor(host,'dms-reissue','native')).toBe('native');
   });

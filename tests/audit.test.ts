@@ -8,6 +8,10 @@ import { expect,it,vi } from 'vitest';
 import { auditRoles,handleAudit } from '../src/adapters/business.js';
 import { confirmAudit,pickCoSigner,readAudit } from '../src/adapters/native-ui.js';
 import { createBatch } from '../src/engine/batch.js';
+import { changeWrite } from '../src/acceptance/change-proof.js';
+import { changeControls } from '../src/browser/change.js';
+import { BrowserDriver } from '../src/browser/index.js';
+import { Sessions } from '../src/browser/session.js';
 import type { Batch,Plan } from '../src/engine/model.js';
 import { calibrated,dms } from './pilot-fixtures.js';
 
@@ -147,13 +151,59 @@ it('同号、池外、身份错误、账号池用尽和结果不明均不能换�
   expect(await page.locator('output').innerText()).toBe('signer+yuan1:2');
 }),30000);
 
+it('变更明细：异步校验后才弹首签，延迟二签后才更新本批列表，保存只能点一次',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-change-audit-'));
+  const role='drafter',batch='W1-OFFLINE',component='saveChangeDetail';
+  const server=createServer((_req,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(`<div id="user">yuan1</div><div id="org">测试机构</div>
+      <div id="title">${batch}</div>
+      <section class="pageContainer_wenjianbiangengliucheng">
+        <div data-component-key="DcoumentInfoList" id="list">之前的明细</div>
+      </section>
+      <section class="pageContainer_xinzengwenjianbiangeng">
+        <button id="save" onclick="this.dataset.clicks=Number(this.dataset.clicks||0)+1;setTimeout(show,1200)">保存</button>
+      </section>`+fixture([modal(['yuan1']),modal([undefined],true)],'',950,false)+`
+      <script>
+        const confirmPanel=send;
+        send=button=>{
+          confirmPanel(button);
+          if(attempts.length===2)setTimeout(()=>list.textContent=title.textContent+'-主记录',220);
+        };
+      </script>`);
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const baseUrl='http://127.0.0.1:'+(server.address() as {port:number}).port;
+  const config={baseUrl,allowedOrigins:[baseUrl],roles:{drafter:{identity:'yuan1',account:'test'}},fixtureDir:dir,
+    orgName:'测试机构',identitySelector:'#user',orgSelector:'#org',timeoutMs:3500,headless:true,channel:'chrome',
+    components:changeControls({changeTitle:{selector:'#title'}}),pages:{},profileDir:join(dir,'profile')};
+  const sessions=new Sessions(config,false);
+  const driver=new BrowserDriver(config,{sessions,audit:{identity:{accountId:'yuan1'},value:'1'}});
+  const pending={role,control:component,label:'click:'+component,objectId:batch};
+  const b={status:'RUNNING',batch,pending} as Batch;
+  const look={verifyScope:vi.fn(),verifyPublication:vi.fn(),check:vi.fn()};
+  const write=()=>changeWrite(driver,look,b,role,{action:'click',component,write:'save',
+    guards:[{component:'changeTitle',value:batch}]});
+  try{
+    await driver.login(role,true,true);
+    const {page}=sessions.get(role);
+    await write();
+    expect(await page.locator('output').innerText()).toBe('yuan1:1,yuan2:2');
+    expect(b.receipts?.map(r=>r.detail)).toEqual(['changeDetailList · '+batch+'-主记录']);
+    await expect(write()).rejects.toThrow('禁止重复保存');
+    expect(await page.locator('#save').getAttribute('data-clicks')).toBe('1');
+  }finally{
+    await driver.close();server.close();rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  }
+},20000);
+
 it('固定套件从服务按已登录角色运行：无自审配置、延迟弹窗、定制账号池',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'gxp-fixed-audit-'));
   let batch='';
   const server=createServer((_req,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8');
     res.end(`<div id="user">yuan1</div><div id="org">测试机构</div><div id="key">${batch}</div>
-      <button id="create" onclick="setTimeout(show,90)">新增明细</button>`+
+      <button id="create" onclick="setTimeout(show,1250)">新增明细</button>`+
       fixture([modal(['yuan1',undefined])],'',0,false));
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));

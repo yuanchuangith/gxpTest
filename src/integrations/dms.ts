@@ -1,10 +1,19 @@
 import { AssertionFailure, Blocked } from '../types.js';
 import { expectFields, value, type Records, type Values } from './records.js';
+import { isSeedPair, type SeedPair } from '../engine/seed-contract.js';
 
 const page = {form_type:'pageRecord'};
 const main = {...page,allow_extend_edit:'N'};
 const sides = ['Y','N'] as const;
 type Phase = 'new' | 'revision';
+export type ChildType='pageRecord'|'templateRecord'|SeedPair;
+
+// Only the template fixture is mixed. Field-specific fixtures must retain
+// their exact type on the N side too, including in both official documents.
+export function childType(type:ChildType,side:'Y'|'N'){
+  return side==='N'&&type==='templateRecord'?'pageRecord':type;
+}
+export const pairCheck=(type:SeedPair,stage:'draft'|'effective')=>'seedPair.'+type+'.'+stage;
 
 // A side is keyed by its original child, not by the updated Y/N value.
 export class DmsChecks {
@@ -49,8 +58,22 @@ export class DmsChecks {
     expectFields(row,expected,phase);
   }
 
-  async draft(phase:Phase) {
+  async draft(phase:Phase,type:ChildType='pageRecord') {
     await this.flow(phase,'draft');
+    return this.formKeys(phase,type);
+  }
+
+  async launched(phase:Phase,revision?:'preserve'|'corrected') {
+    await this.flow(phase,'active');
+    const type=this.vars.newChildYType??'pageRecord';
+    if(type!=='pageRecord'&&type!=='templateRecord'&&!isSeedPair(type))
+      throw new Blocked('直发子记录类型与来源不符');
+    return this.formKeys(phase,type,revision);
+  }
+
+  private async formKeys(phase:Phase,type:ChildType,revision?:'preserve'|'corrected') {
+    const pair=phase==='new'&&isSeedPair(type);
+    const level:Values=pair?{risk_level:this.get(type+'Level')}:{};
     const capture:Values={};
     const ref_id = this.get(phase+'RecordId');
     for (const side of sides) {
@@ -58,15 +81,25 @@ export class DmsChecks {
       const selector:Values = {ref_id,delete_status:'normal'};
       if (phase === 'new') selector.allow_extend_edit=side;
       else selector.form_code=this.get('newChild'+side+'Code');
+      const version=revision==='corrected'?['form_ver_id']:[];
       const row=await this.rows.one('form',selector,['id','form_type','form_code','allow_extend_edit','copy_ref_id',
-        'form_name','new_form_name']);
-      expectFields(row,{...page,allow_extend_edit:phase==='new'?side:'Y'},prefix);
+        'form_name','new_form_name',...Object.keys(level),...version]);
+      const form_type=phase==='new'?childType(type,side):page.form_type;
+      expectFields(row,{form_type,...level,allow_extend_edit:phase==='new'||revision==='preserve'?side:'Y'},prefix);
       if (phase==='new' && (row.new_form_name || row.form_name) !== this.get('batch')+'-子记录'+side) {
         throw new AssertionFailure('新增子记录名称与对应 Y/N 属性不一致');
       }
-      const copy=await this.rows.one('form',{id:value(row,'copy_ref_id')},['form_code','copy_ref_id']);
-      expectFields(copy,{form_code:value(row,'form_code')},prefix+' 变更来源');
+      const source:Values=pair?{form_type,...level}:{};
+      const copy=await this.rows.one('form',{id:value(row,'copy_ref_id')},['form_code','copy_ref_id',...Object.keys(source),...version]);
+      expectFields(copy,{form_code:value(row,'form_code'),...source},prefix+' 变更来源');
       if (phase === 'revision') expectFields(copy,{copy_ref_id:this.get('newChild'+side+'Id')},prefix+' 原版来源');
+      if(revision==='corrected'){
+        const current=value(row,'form_ver_id');
+        if(current===value(copy,'form_ver_id')||side==='N'&&
+          (current!==this.get('correctedFileVerId')||current===capture.revisionChildYFileVerId))
+          throw new AssertionFailure('升版复验未取得本行独立的新正文版本：'+prefix);
+        capture[prefix+'FileVerId']=current;
+      }
       capture[prefix+'Id']=value(row,'id');
       if (phase==='new') capture[prefix+'Code']=value(row,'form_code');
     }
@@ -88,7 +121,7 @@ export class DmsChecks {
       FileId:value(d,'file_id'), FileVerId:value(d,'file_ver_id')};
   }
 
-  async effective(phase:Phase) {
+  async effective(phase:Phase,type:ChildType='pageRecord') {
     await this.flow(phase,'complete');
     const revision=phase==='revision';
     const capture:Values={};
@@ -103,7 +136,8 @@ export class DmsChecks {
       const retained=revision && side==='Y';
       const child = await this.document(this.get((retained?'new':phase)+label+'Id'),
         this.get('new'+label+'Code'), revision?'Y':side,true,retained?{}:{
-          ...origin,main_file_id:doc.FileId,main_file_version:doc.Version
+          ...origin,main_file_id:doc.FileId,main_file_version:doc.Version,
+          form_type:revision?page.form_type:childType(type,side)
         });
       remember(label,child);
     }

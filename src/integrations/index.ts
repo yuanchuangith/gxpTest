@@ -4,15 +4,24 @@ import type { DataCheck, PageMeta } from '../map/schema.js';
 import type { MapLookProvider } from '../map/resolver.js';
 import { probeDataCheck, runDbAssertion, type DbAssertionResult } from './assert.js';
 import { discover, project, publications, type PublicationSource, type Scope } from './catalog.js';
-import { DmsChecks } from './dms.js';
+import { DmsChecks, pairCheck } from './dms.js';
+import { pairTypes } from '../engine/seed-contract.js';
 import { checkDmsAcceptance } from './dms-acceptance.js';
 import { DmsTemplateChecks, isDmsTemplate } from './dms-template.js';
 import { findOrg, Records, type Values } from './records.js';
 import { checkTemplateRecord, type verificationSchema } from './template-record.js';
 import { checkSample } from './samples.js';
-import { LookMetadata, LookTransport, type ReadTool } from './transport.js';
+import { BindingConflict, BindingMismatch, LookMetadata, LookTransport, type ReadTool } from './transport.js';
+import { executionAborted, HangTimeout, publicationWatch } from '../storage/diagnostics.js';
 
 export type { DbAssertionResult };
+type Snapshot={activationId:string;profileRevision:string;designId?:string;pageIds?:string[]};
+export type PublicationRefresh={from:Snapshot;to:Snapshot;at:string};
+export type PublicationWatch={
+  pending:()=>boolean;
+  refreshed:(evidence:PublicationRefresh)=>void;
+};
+const snapshot=(s:Scope):Snapshot=>({activationId:s.activation_id,profileRevision:s.profile_revision});
 
 async function lookup<T>(root: string, timeoutMs: number, fn: (reader: LookTransport, scope: Scope) => Promise<T>) {
   const reader = new LookTransport(root, timeoutMs);
@@ -45,7 +54,7 @@ export class LookClient implements MapLookProvider {
   private readonly dmsTemplates=new DmsTemplateChecks();
   private resolvedOrgId?: string;
 
-  constructor(private options: LookOptions, parent?:LookClient) {
+  constructor(private options: LookOptions, parent?:LookClient,private watch?:PublicationWatch) {
     this.reader = parent?.reader??new LookTransport(options.root, options.timeoutMs);
     this.owner = !parent;
     // The daemon is the connection owner. A task has a fresh cache and its
@@ -54,8 +63,8 @@ export class LookClient implements MapLookProvider {
     if (options.orgId && options.orgId !== '@login') this.resolvedOrgId = options.orgId;
   }
 
-  fork():LookClient {
-    return new LookClient(this.options,this);
+  fork(watch?:PublicationWatch):LookClient {
+    return new LookClient(this.options,this,watch);
   }
 
   setOrgId(orgId: string) {
@@ -94,19 +103,64 @@ export class LookClient implements MapLookProvider {
       throw new Blocked('Look 测试项目、应用或文件新增页面未唯一匹配');
   }
 
+  private frozen(){
+    return this.watch?.pending()||publicationWatch()?.pending()||executionAborted();
+  }
+  private refreshed(event:PublicationRefresh){
+    this.watch?.refreshed(event);
+    publicationWatch()?.refreshed(event);
+  }
+  private checkRefresh(before:Scope,after:Scope){
+    if(this.frozen())throw new BindingConflict('存在待核写入或操作已终止，不能更换 Look 绑定');
+    if(before.project_id!==after.project_id||before.app_id!==after.app_id||
+       before.database_scope!==after.database_scope||before.site_out_id!==after.site_out_id||
+       before.environment!==after.environment)
+      throw new BindingConflict('Look 已切换项目、应用或数据库范围，请重新核实');
+    this.rows=undefined;
+    this.dmsTemplates.clear();
+    this.scope=after;
+  }
+
   async currentScope(): Promise<Scope> {
     await this.ensureConnected();
     const s=await this.metadata.get(this.reader,'project',()=>project(this.reader));
-    if (this.scope && JSON.stringify(this.scope) !== JSON.stringify(s)) {
-      throw new Blocked('Look 已切换项目或激活版本，请重新核实');
+    const previous=this.scope;
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(s)){
+      this.checkRefresh(previous,s);
+      this.refreshed({from:snapshot(previous),to:snapshot(s),at:new Date().toISOString()});
     }
     this.scope=s;
     return {...s};
   }
 
+  /** Retry a read plan once, not a raw request bearing stale expected_binding.
+   * A retry rebuilds its published identities. No caller's UI work is repeated. */
+  private async bound<T>(read:(scope:Scope,stale?:BindingMismatch)=>Promise<T>,
+    describe?:(value:T,error:BindingMismatch,event:PublicationRefresh)=>void):Promise<T>{
+    const before=await this.currentScope();
+    try{return await read(before)}
+    catch(error){
+      if(!(error instanceof BindingMismatch)||this.frozen())throw error;
+      try{
+        this.metadata.clear();
+        const after=await this.metadata.get(this.reader,'project',()=>project(this.reader,this.options));
+        this.checkRefresh(before,after);
+        const value=await read(after,error);
+        if(this.frozen())throw error;
+        const event={from:snapshot(before),to:snapshot(after),at:new Date().toISOString()};
+        describe?.(value,error,event);
+        this.refreshed(event);
+        return value;
+      }catch(failure){
+        if(failure instanceof Blocked&&!(failure instanceof BindingConflict||failure instanceof HangTimeout))
+          throw new BindingConflict(failure.message);
+        throw failure;
+      }
+    }
+  }
+
   async resolveOrgByName(orgName: string): Promise<string> {
-    const scope = await this.currentScope();
-    const id = await findOrg(this.metadata.reader(this.reader), scope, orgName);
+    const id = await this.bound(scope=>findOrg(this.metadata.reader(this.reader),scope,orgName));
     this.setOrgId(id);
     return id;
   }
@@ -117,7 +171,19 @@ export class LookClient implements MapLookProvider {
   }
 
   async discover(page: string, actionCodes?:string[]) {
-    return discover(this.metadata.reader(this.reader), await this.currentScope(), page, actionCodes);
+    let publicationRefreshed:PublicationRefresh|undefined;
+    const data=await this.bound((scope,stale)=>discover(this.metadata.reader(this.reader),scope,page,actionCodes,
+      stale?.tool==='list_page_actions'&&stale.unresolvedPage),(result,error,event)=>{
+      if(error.refId){
+        const action=result.actions.find(a=>a.refId===error.refId);
+        if(!action)throw new Blocked('Look 刷新后发布动作身份已变化');
+        if(error.designId)event.from.designId=error.designId;
+        event.to.designId=action.designId;
+      }
+      if(result.pageIds)event.to.pageIds=result.pageIds;
+      publicationRefreshed=event;
+    });
+    return {...data,...(publicationRefreshed?{publicationRefreshed}:{})};
   }
 
   /**
@@ -147,7 +213,7 @@ export class LookClient implements MapLookProvider {
     }
 
     // Best-effort enrichment from inbiz_pageextend (note: columns OutId and Component)
-    try {
+    if(staticInfo.outId)try {
       const sql = `SELECT Component FROM inbiz_pageextend WHERE OutId = '${staticInfo.outId.replaceAll("'", "''")}' LIMIT 5`;
       const res = await this.reader.read(
         'readonly_sql',
@@ -228,8 +294,14 @@ export class LookClient implements MapLookProvider {
 
   async probeDataCheck(check: DataCheck, vars: Record<string, string>) {
     const org=this.checkOrg(vars);
-    const scope = await this.currentScope();
-    return probeDataCheck(this.reader, scope, org, check, vars);
+    return this.bound(scope=>probeDataCheck(this.reader,scope,org,check,vars));
+  }
+
+  async recordLevels(recordType:string,orgId:string){
+    if(!orgId||orgId==='@login'||this.getOrgId()!==orgId)throw new Blocked('记录等级未绑定当前机构');
+    await this.verifyScope();
+    return this.bound(scope=>new Records(this.metadata.reader(this.reader),scope,orgId)
+      .one('levels',{record_type:recordType},['optional_record_levels','default_record_levels']));
   }
 
   async assertDb(spec: z.infer<typeof verificationSchema>, vars: Values,bound=false,runId?:string): Promise<DbAssertionResult> {
@@ -238,29 +310,39 @@ export class LookClient implements MapLookProvider {
       if (!org?.trim() || org === '@login') throw new Blocked('模板断言需要已核实的机构 ID：vars.orgId');
       await this.verifyScope();
       if (isDmsTemplate(spec)) {
-        const scope=await this.currentScope();
-        return this.dmsTemplates.verify(new Records(this.metadata.reader(this.reader),scope,org),scope,org,spec,vars,runId);
+        return this.bound(scope=>this.dmsTemplates.verify(new Records(this.metadata.reader(this.reader),scope,org),scope,org,spec,vars,runId));
       }
       if('scenario' in spec || 'parameters' in spec)
         return checkSample(this.reader,org,spec,vars,bound);
-      return checkTemplateRecord(this.reader, await this.currentScope(), org, spec);
+      return this.bound(scope=>checkTemplateRecord(this.reader,scope,org,spec));
     }
-    const scope = await this.currentScope();
-    return runDbAssertion(this.reader, scope, org, spec, vars);
+    return this.bound(scope=>runDbAssertion(this.reader,scope,org,spec,vars));
   }
 
   async verifyPublication(actions: string[], source: PublicationSource) {
-    return publications(this.reader, await this.currentScope(), actions, source);
+    return this.bound(scope=>publications(this.reader,scope,actions,source),(pins,error,event)=>{
+      if(!error.refId)return;
+      const pin=pins.find(p=>p.refId===error.refId);
+      if(!pin)throw new Blocked('Look 刷新后发布动作身份已变化');
+      event.to.designId=pin.designId;
+    });
   }
 
   async check(name: string, vars: Values): Promise<Values | void> {
     const orgId=this.checkOrg(vars)??this.options.orgId;
-    const scope = await this.currentScope();
+    return this.bound(scope=>this.checkRecords(scope,orgId,name,vars));
+  }
+
+  private async checkRecords(scope:Scope,orgId:string,name:string,vars:Values){
     if(orgId!==(this.getOrgId()??this.options.orgId))
       throw new Blocked('核查期间机构发生变化，请按本次机构重新核对');
     const rows = (this.rows ??= new Records(this.metadata.reader(this.reader), scope, orgId));
     if (name.startsWith('dms.')) return checkDmsAcceptance(rows, name, vars);
     const dms = new DmsChecks(rows, vars);
+    for(const type of pairTypes){
+      if(name===pairCheck(type,'draft'))return dms.draft('new',type);
+      if(name===pairCheck(type,'effective'))return dms.effective('new',type);
+    }
     switch (name) {
       case 'changeNewInstance':
         return dms.verifyInstance('new', true);
@@ -276,10 +358,22 @@ export class LookClient implements MapLookProvider {
         return dms.change('revision');
       case 'newDraft':
         return dms.draft('new');
+      case 'newLaunched':
+        return dms.launched('new');
+      case 'revisionLaunched':
+        return dms.launched('revision');
+      case 'revisionOriginalLaunched':
+        return dms.launched('revision','preserve');
+      case 'revisionCorrectedLaunched':
+        return dms.launched('revision','corrected');
+      case 'seedTemplateDraft':
+        return dms.draft('new','templateRecord');
       case 'revisionDraft':
         return dms.draft('revision');
       case 'newEffective':
         return dms.effective('new');
+      case 'seedTemplateEffective':
+        return dms.effective('new','templateRecord');
       case 'revisionEffective':
         return dms.effective('revision');
       default:

@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { buildCases, neededVars } from '../plans/index.js';
+import { planChange } from './change-launch.js';
+import { planDirect } from './direct-launch.js';
 import { caseSchema, type Imported, Blocked, type TestCase, type FlowStep, type Step } from '../types.js';
-import type { Settings } from '../config.js';
+import { accountKey, sampleSelfReview, type Settings } from '../config.js';
 import type { Plan, ImportSet } from './model.js';
 import { isPluginHost, routeFor, type Execution, type Host, type Scenario } from '../plans/scenario.js';
 import { sampleConfig, sampleMap } from '../plans/samples.js';
+import { hasMenuPath, menuEntry } from '../map/menu.js';
+import { configuredPage } from '../browser/navigation.js';
+import { previewBinding } from '../browser/document-preview.js';
+import { calibrateWorkflow, dynamicApproval, dynamicReviewer, requiredCalibration } from '../workflow/calibration.js';
+import { pendingParameter } from '../workflow/parameters.js';
 
 export function coverage(rows:Imported[]){
   const scenarios=rows.filter(r=>r.kind!=='requirements');
@@ -18,54 +25,89 @@ function closure(cases:TestCase[],ids:string[]):TestCase[]{
   return cases.filter(c=>keep.has(c.id));
 }
 
-function preflight(config:Settings,gaps:Set<string>,roles:Set<string>,adaptive:boolean){
+function preflight(config:Settings,gaps:Set<string>,warnings:Set<string>,roles:Set<string>,adaptive:boolean,chain:boolean){
   const {pages,components}=config.browser;
-  function entry(page:string){
-    const route=config.navigation[page];
-    if(!route?.length && !pages[page]&&!adaptive)gaps.add('待标定入口：'+page);
+  function entry(page:string,module?:string){
+    const {path:route,direct}=configuredPage(config,page,module);
+    if(page==='draftList'){
+      const targets=[direct&&pages[direct],...route?.flatMap(s=>[s.component,pages[s.component]])??[]];
+      if(!direct&&!route?.length||targets.some(k=>k&&/qms_mydrafts/i.test(k)))
+        gaps.add('待标定文件草稿入口：draftList（不能使用通用我的草稿）');
+      for(const name of ['draftTable','draftOpen','recordId'])
+        if(!components[name]?.selector?.trim())gaps.add('待标定草稿原单回读：browser.components.'+name);
+    }
+    if(menuEntry(page,module)?.requiresRow)gaps.add('须先按本单业务键唯一定位数据行：'+page);
+    else if(page!=='draftList'&&!route?.length&&!direct&&!adaptive&&!hasMenuPath(page,module))gaps.add('待标定入口：'+page);
     // The runner executes navigation steps directly; nested opens use pages only.
     for(const step of route??[])if(step.action==='open'&&!pages[step.component])
       gaps.add('导航缺少页面：'+page+' → browser.pages.'+step.component);
   }
   function recipients(button:string){
-    if(!adaptive&&!config.recipientControls[button]?.length)gaps.add('缺少收件范围核对：recipientControls.'+button);
+    if(config.recipientControls[button]?.length)return;
+    const missing='缺少收件范围核对：recipientControls.'+button;
+    if(config.isolated&&!config.recipients.length)warnings.add(missing);
+    else gaps.add(missing);
   }
   function preview(key:string){
-    if(!components[key]?.readySelector?.trim())gaps.add('缺少预览完成标识：browser.components.'+key+'.readySelector');
+    if(!previewBinding(components,key)?.readySelector?.trim())gaps.add('缺少预览完成标识：browser.components.'+key+'.readySelector');
   }
   function workflow(step:FlowStep){
-    entry('taskMonitor');
-    entry('todo');
-    if(!adaptive&&!components.activeTasks?.taskColumns)gaps.add('待标定任务表：activeTasks');
-    const history=components.completedTasks?.taskColumns;
-    if(!adaptive&&!history)gaps.add('待标定已办任务表：completedTasks.taskColumns（row、id、node、assignee、result）');
-    else if(!adaptive&&!history?.result?.trim())gaps.add('缺少审批结果列：completedTasks.taskColumns.result');
+    const module=step.flow==='recordApply'?'rms':'dms';
+    const dynamic=dynamicApproval(config,step);
+    if(!dynamic)entry('taskMonitor',module);
+    entry('todo',module);
+    if(!adaptive&&!chain&&!dynamic){
+      if(!components.activeTasks?.taskColumns)gaps.add('待标定任务表：activeTasks');
+      const history=components.completedTasks?.taskColumns;
+      if(!history)gaps.add('待标定已办任务表：completedTasks.taskColumns（row、id、node、assignee、result）');
+      else if(!history.result?.trim())gaps.add('缺少审批结果列：completedTasks.taskColumns.result');
+    }
 
     const route=config.workflow[step.flow];
     const path='workflow.'+step.flow;
     if(!route){gaps.add('待配置审批流程：'+path);return []}
     const nodes=Object.values(route.nodes);
-    if(!nodes.length)gaps.add('待配置审批节点：'+step.flow);
-    if(!route.approveResult.trim())gaps.add('缺少同意回执：'+path+'.approveResult');
-    if((!adaptive||step.returnAt)&&!route.returnResult.trim())gaps.add('缺少退回回执：'+path+'.returnResult');
+    if(!nodes.length){
+      if(dynamic){
+        warnings.add('按本批实例核实审批节点：'+path+'.nodes');
+        const reviewer=dynamicReviewer(config);
+        if(reviewer)roles.add(reviewer);
+        else gaps.add('缺少测试角色：reviewer / departmentReviewer / qaReviewer');
+        if(step.flow!=='change')roles.add('qaReviewer');
+      }else gaps.add('待配置审批节点：'+step.flow);
+    }
+    if(!route.approveResult.trim()){
+      if(dynamic)warnings.add('按本批实例核实同意回执：'+path+'.approveResult');
+      else gaps.add('缺少同意回执：'+path+'.approveResult');
+    }
+    if((!adaptive&&!chain&&!dynamic||step.returnAt)&&!route.returnResult.trim())gaps.add('缺少退回回执：'+path+'.returnResult');
     if(route.approveResult.trim() && route.approveResult.trim()===route.returnResult.trim())
       gaps.add('同意和退回回执不能相同：'+path+'.approveResult / returnResult');
     if(route.active.includes(route.completed))gaps.add('运行和完成状态不能重叠：'+path+'.active / completed');
 
     // All parallel tasks must be identifiable, even on a return-only step.
     for(const node of nodes)node.roles.forEach(role=>roles.add(role));
-    const target=step.returnAt;
-    const applicable=target?nodes.filter(node=>node.roles.includes(target)):nodes;
-    if(target&&!applicable.length)gaps.add('缺少退回节点：'+path+'.nodes → '+target);
-    if(!target&&step.flow==='new'){
+    const target=step.returnAt??step.stopAt;
+    // A stop marker is a checkpoint, not a decision. Earlier nodes still need
+    // all their normal preview/recipient checks before the flow can reach it.
+    const applicable=step.returnAt?nodes.filter(node=>node.roles.includes(step.returnAt!)):nodes;
+    if(target&&!nodes.some(node=>node.roles.includes(target))&&!(dynamic&&!nodes.length&&step.stopAt==='qaReviewer'))
+      gaps.add((step.stopAt?'缺少停留节点：':'缺少退回节点：')+path+'.nodes → '+target);
+    if(step.qaChecks?.length){
+      if(target||step.flow!=='new')throw new Blocked('QA 验收断言只适用于办结新增流程');
       const qa=nodes.filter(node=>node.roles.includes('qaReviewer'));
       if(!qa.length)gaps.add('缺少新增 QA 节点：'+path+'.nodes → qaReviewer');
-      if(!qa.some(node=>node.preview))gaps.add('新增 qaReviewer 缺少正文预览：preview');
-      if(!qa.some(node=>node.readOnly.includes('allow_extend_edit')))
+      const previewNodes=step.qaChecks.includes('preview')?qa.filter(node=>node.preview):qa;
+      if(step.qaChecks.includes('preview')&&!previewNodes.length)gaps.add('新增 qaReviewer 缺少正文预览：preview');
+      if(step.qaChecks.includes('allow_extend_edit')&&!previewNodes.some(node=>node.readOnly.includes('allow_extend_edit')))
         gaps.add('新增 qaReviewer 缺少只读检查：readOnly → allow_extend_edit');
     }
     for(const node of applicable){
-      if(!target)recipients(node.agree);
+      // The runtime stops on the matched assignee role. A shared node may
+      // still be handled by another role before that checkpoint.
+      const stopOnly=step.stopAt&&node.roles.every(role=>role===step.stopAt);
+      if(stopOnly)continue;
+      if(!step.returnAt)recipients(node.agree);
       if(node.preview)preview(node.preview);
     }
     if(step.flow==='recordApply'||step.flow==='reissue'){
@@ -82,7 +124,13 @@ function preflight(config:Settings,gaps:Set<string>,roles:Set<string>,adaptive:b
   return {entry,recipients,preview,workflow};
 }
 
-type Request={suite:string;action?:string;host?:Host;executionMode?:Execution;parameters?:Scenario;adaptive?:boolean};
+type Request={suite:string;action?:string;host?:Host;executionMode?:Execution;parameters?:Scenario;adaptive?:boolean;draftTests?:boolean};
+const draftChecks:Record<string,string>={
+  T06:'空值暂存、按主键重开和草稿回显',
+  T07:'主件和两条子记录暂存后的库值',
+  T08:'重开原草稿后显式 N 仍保留',
+  T14:'修订暂存、按原主键重开和同源回显'
+};
 export async function prepare(config:Settings,input:Request,data?:ImportSet,rerun?:string[],fragments?:TestCase[]):Promise<Plan>{
   return compile(config,input,data,rerun,fragments);
 }
@@ -98,32 +146,46 @@ export async function prepareSeed(config:Settings,host:Host,nodeId:string,caseId
   return plan;
 }
 
-async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:string[],fragments?:TestCase[],recipe?:'T01'):Promise<Plan>{
-  if(fragments && (input.suite!=='acceptance'||!data?.ledger||input.parameters||input.action))
+/** Only the packaged seed registry can supply these fragments. Upstream
+ * identifiers are bound by the verified provider, never by config.vars. */
+export async function prepareSeedCases(config:Settings,host:Host,cases:TestCase[],provided:string[]):Promise<Plan>{
+  if(!isPluginHost(host)||!config.isolated)throw new Blocked('自动备样仅适用于隔离环境的插件清单');
+  const scoped=structuredClone(config);
+  calibrateWorkflow(scoped);
+  const plan=await compile(scoped,{suite:'acceptance',host,executionMode:'dedicated'},undefined,undefined,cases,'chain',provided);
+  for(const name of provided)if(Object.hasOwn(config.vars,name))plan.gaps.push('禁止预置本批标识：'+name);
+  return plan;
+}
+
+async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:string[],fragments?:TestCase[],recipe?:'T01'|'chain',provided:string[]=[]):Promise<Plan>{
+  if(fragments && recipe!=='chain' && (input.suite!=='acceptance'||!data?.ledger||input.parameters||input.action))
     throw new Blocked('清单分支需要指定的交接及验收规则');
   let cases=(fragments??await buildCases({...input,imports:data?.rows??[]})).map(c=>caseSchema.parse(c));
   const host=input.host??'cli';
   const p=input.parameters;
-  const calibrated=p&&config.calibrations?.[p.scenario];
-  const executionMode=routeFor(host,input.suite,input.executionMode??(isPluginHost(host)&&p&&!calibrated?'native':undefined));
+  const executionMode=routeFor(host,input.suite,input.executionMode);
   const dedicated=executionMode==='dedicated';
+  const fixed=input.suite==='dms-full'||input.suite==='regression';
+  if(input.draftTests&&!fixed&&input.suite!=='acceptance')throw new Blocked('仅固定文件流程或验收清单支持草稿专项');
   config=sampleConfig(config,p);
   if(rerun)cases=closure(cases,rerun);
   if(!cases.length)throw new Blocked('没有适用的已验证页面路径');
   const seen=new Set<string>();
   const actions=new Set<string>(),roles=new Set<string>(),writes=new Set<string>(),gaps=new Set<string>();
   const adaptive=!!input.adaptive&&input.suite==='acceptance'&&isPluginHost(host)&&!!fragments;
-  const check=preflight(config,gaps,roles,adaptive);
+  const warnings=new Set<string>();
+  const check=preflight(config,gaps,warnings,roles,adaptive,recipe==='chain');
   if(p){
     const map=sampleMap(p);
     const binding=config.calibrations?.[p.scenario];
-    if(p.approverAccount!=='@login'&&p.approverAccount!==config.automation?.accountId)
+    const maker=config.browser.roles.drafter?.identity??'@login';
+    const expected=maker==='@login'?config.automation?.accountId:maker;
+    if(p.approverAccount!=='@login'&&(!expected||accountKey(p.approverAccount)!==accountKey(expected)))
       gaps.add('指定其他审批人，请使用独立授权用例，不得改为自审');
     if(p.scenario==='dms.reissue' && p.distributions.some(d=>!config.recipients.includes(d.department)))
       gaps.add('分发单位不在测试接收白名单');
     if(dedicated){
-      const auth=config.automation;
-      if(!auth?.allowSelfReview || ![auth.accountId,'@login'].includes(config.browser.roles.drafter?.identity))
+      if(!sampleSelfReview(config,maker,p.scenario==='dms.reissue'?'reissue':'recordApply'))
         gaps.add('需要允许自审的专用账号及可核实的完整账号 ID');
       const flow=config.workflow[p.scenario==='dms.reissue'?'reissue':'recordApply'];
       const dispatch=p.scenario==='dms.reissue'?'submitReissue':'submitRecordApply';
@@ -141,9 +203,19 @@ async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:stri
     }
   }
   const requirements:TestCase[]=[];
+  const omittedDraftChecks:string[]=[];
   for(const c of cases){
     if(seen.has(c.id) || c.dependsOn?.some(id=>!seen.has(id)))throw new Blocked('依赖缺失、顺序错误或用例重复：'+c.id);
     seen.add(c.id);roles.add(c.role);c.actions.forEach(a=>actions.add(a));
+    // A seed provides its own stage-specific script. Only bundled T-cases
+    // can replace main-form persistence; do not rewrite arbitrary fragments.
+    if(c.id==='T01'&&dedicated&&isPluginHost(host)&&(recipe==='T01'||fragments)&&!input.draftTests)
+      planChange(c,config);
+    const changeFragment=fragments&&c.id==='T01'&&c.steps.some(s=>s.action==='click'&&s.component==='saveChange');
+    if(!input.draftTests&&(fixed||changeFragment)){
+      planDirect(c,config);
+      if(draftChecks[c.id])omittedDraftChecks.push(c.id+'：'+draftChecks[c.id]);
+    }
     if(dedicated)c.steps=c.steps.flatMap((s):typeof c.steps=>s.action==='click'&&s.write?[...(config.extraFields[s.component]??[]),s]:[s]);
     // Include node fields for variable analysis only. They run inside their task, never on the draft.
     const steps:Step[]=[];
@@ -162,7 +234,7 @@ async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:stri
         if(s.rejection && (s.action!=='click'||!['save','submit'].includes(s.write??'')||s.receipt))
           throw new Blocked('预期拦截只能用于单次保存或发起');
         if(dedicated){
-          if(s.action==='open')check.entry(s.component);
+          if(s.action==='open')check.entry(s.component,s.flow?(s.flow==='recordApply'?'rms':'dms'):undefined);
           if(!adaptive&&s.action==='assertChoices'&&!config.browser.components[s.component]?.selector)
             gaps.add('待标定完整选项：'+s.component);
           if(s.action==='preview')check.preview(s.component);
@@ -176,9 +248,19 @@ async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:stri
     requirements.push({...c,steps});
   }
   if(dedicated)for(const role of roles)if(!config.browser.roles[role])gaps.add('缺少测试角色：'+role);
-  const needed=neededVars(requirements);
-  for(const v of needed)if(!config.vars[v]?.trim())gaps.add('缺少测试参数：'+v);
-  if(!adaptive&&writes.size&&!config.recipients.some(v=>v.trim()))gaps.add('未声明测试通知、分发和培训对象');
+  const needed=neededVars(requirements,provided);
+  const discover:string[]=[];
+  for(const v of needed)if(!config.vars[v]?.trim()){
+    const gap='缺少测试参数：'+v;
+    // Checklist and seed runners need their original gaps to select and
+    // recompile a recipe. Standalone plans bind values after login in stage().
+    const resolvable=dedicated&&config.isolated&&!requiredCalibration(config,[gap]).length;
+    if(resolvable)warnings.add(pendingParameter(v));
+    if(resolvable&&!recipe&&!fragments)discover.push(gap);
+    else gaps.add(gap);
+  }
+  if(writes.size&&!config.recipients.some(v=>v.trim()))
+    (config.isolated?warnings:gaps).add('未声明测试通知、分发和培训对象');
   if(isPluginHost(host)&&dedicated&&writes.size&&!data&&!recipe)gaps.add('专用写入需指定本轮 Write 交接');
   if(config.look.projectId==='@configure'||config.look.appId==='@configure')gaps.add('未绑定 Look 测试项目');
   const relevant=(data?.rows??[]).filter(i=>actions.has(i.action));
@@ -191,6 +273,9 @@ async function compile(config:Settings,input:Request,data?:ImportSet,rerun?:stri
     if(row)targets.push(...row.publicationTargets!);
   }
   return {id:randomUUID(),createdAt:new Date().toISOString(),...input,host,executionMode,importId:data?.id,
+    ...(omittedDraftChecks.length?{omittedDraftChecks}:{}),
+    ...(warnings.size?{warnings:[...warnings]}:{}),...(discover.length?{discover}:{}),
+    ...(input.executionMode==='native'?{nativeRequested:true}:{}),
     cases,actions:[...actions],roles:[...roles],writes:[...writes],needed,gaps:[...gaps],targets};
 }
 export function planView(p:Plan){

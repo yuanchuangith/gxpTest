@@ -36,12 +36,12 @@
       },
       "openChange": {
         "kind": "openForm",
-        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "scope": ":is([class~='pageContainer_yishengxiaowenjian'],[class^='pageContainer_yishengxiaowenjian--'],[class*=' pageContainer_yishengxiaowenjian--'])",
         "label": "变更"
       },
       "openNew": {
         "kind": "openForm",
-        "scope": "[class*=\"pageContainer_\"]:visible:has(button:text-is(\"变更\")):has(button:text-is(\"新增\"))",
+        "scope": ":is([class~='pageContainer_yishengxiaowenjian'],[class^='pageContainer_yishengxiaowenjian--'],[class*=' pageContainer_yishengxiaowenjian--'])",
         "label": "新增"
       },
       "changeTitle": {
@@ -189,6 +189,10 @@
     "pageLevels": "",
     "pageDefault": "",
     "pageLevel": "",
+    "inspectionRecordLevel": "",
+    "documentRecordLevel": "",
+    "batchPackagingRecordLevel": "",
+    "templateLevel": "",
     "newType": "fileAddition",
     "revisionType": "fileRevision",
     "fileType": "",

@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { menuEntry, menuMapSchema } from '../src/map/menu.js';
+import { configSchema } from '../src/config.js';
+import { configuredPage, navigatePage } from '../src/browser/navigation.js';
+import { hasMenuPath, menuEntry, menuMapSchema } from '../src/map/menu.js';
 import { businessMapSchema } from '../src/map/schema.js';
 
 const read=(file:string)=>JSON.parse(readFileSync(new URL('../'+file,import.meta.url),'utf8'));
@@ -52,9 +54,10 @@ for(const map of [dms,rms]){
 }
 
 it('样板别名解析到发布路由，审批入口按模块隔离，回收与平衡不可互换',()=>{
-  expect(menuEntry('documentreversion')?.path).toEqual(['文件','已生效文件','修订']);
-  expect(menuEntry('fileReissue')).toMatchObject({route:'wenjianbufaliucheng',path:['文件','已生效文件','分发信息调整']});
-  expect(menuEntry('recordApply')).toMatchObject({route:'dayinshenqing',path:['记录','记录使用申请','新增']});
+  expect(menuEntry('documentreversion')?.path).toEqual(['文件','文件列表','已生效文件','修订']);
+  expect(menuEntry('fileReissue')).toMatchObject({route:'wenjianbufaliucheng',path:['文件','文件列表','已生效文件','分发信息调整']});
+  expect(menuEntry('recordApply')).toMatchObject({route:'dayinshenqing',path:['记录','记录申请','申请记录','记录使用申请']});
+  expect(menuEntry('zuhejilupeizhiweihu')?.path).toEqual(['记录','记录台账','组合记录配置维护列表','新增']);
   expect(menuEntry('recordApplicationInfo')?.route).toBe('jilushenqingxinxi');
   expect(menuEntry('todo')).toBeUndefined();
   expect(menuEntry('todo','dms')?.route).toBe('wendang-wodedaiban');
@@ -68,6 +71,36 @@ it('样板别名解析到发布路由，审批入口按模块隔离，回收与�
   expect(rms.pages.dayinshenqing.actions[0].code).toBe('M7eIkGdT');
   expect(rms.pages.jilulingyong.components.ReceiveTable.type).toBe('FormTables');
   expect(rms.pages.jilujiaohui.components.RecordDistribution.type).toBe('GxpSmartTables');
+});
+
+it('导航预检只放行已核实路径，不把同名发布页面或行编辑器当成菜单',()=>{
+  expect(menuEntry('watermark','rms')).toMatchObject({route:'shuiyincelveliebiao',path:['记录','记录配置','水印策略']});
+  expect(hasMenuPath('recordApply')).toBe(true);
+  expect(hasMenuPath('xinzengwenjianbiangeng')).toBe(true);
+  expect(hasMenuPath('taskMonitor','dms')).toBe(true);
+  expect(hasMenuPath('todo')).toBe(false);
+  expect(hasMenuPath('todo','rms')).toBe(true);
+  expect(hasMenuPath('dayinshenqing_jiluwenjian')).toBe(false);
+  expect(hasMenuPath('draftList')).toBe(false);
+  for(const key of ['wenjian-wodecaogao','wenjianxiuding','lishiwenjian','lishiwenjiandaoru','linshiwenjianxinzeng','lishixinzengliucheng']){
+    expect(menuEntry(key)).toMatchObject({open:'candidate',path:[]});
+    expect(hasMenuPath(key)).toBe(false);
+  }
+});
+
+it('预检、执行共用别名解析，按模块隔离待办，已配置 URL 不替代业务行键',async()=>{
+  const config=configSchema.parse(read('config/environments.example.json'));
+  config.navigation['wenjian-wodedaiban']=[{action:'wait',component:'todoGrid'}];
+  config.browser.pages.recordApply='/apply';
+  config.browser.pages.dayinshenqing_jiluwenjian='/edit';
+  expect(configuredPage(config,'todo','dms').path).toBeUndefined();
+  expect(configuredPage(config,'todo','rms').path).toEqual(config.navigation['wenjian-wodedaiban']);
+  expect(configuredPage(config,'dayinshenqing','rms').direct).toBe('recordApply');
+  const called:string[]=[];
+  const driver={execute:async(_:string,s:{component:string})=>{called.push(s.component)}};
+  await navigatePage(driver,config,'drafter','dayinshenqing',{module:'rms'});
+  await expect(navigatePage(driver,config,'drafter','dayinshenqing_jiluwenjian')).rejects.toThrow('业务键');
+  expect(called).toEqual(['recordApply']);
 });
 
 it('记录类型和业务选项原码与校准源一致；变更新增仅走完整 T01 流程',()=>{

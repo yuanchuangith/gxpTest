@@ -14,7 +14,8 @@ afterEach(async()=>{
 });
 
 type Trigger='before'|'username'|'submit';
-async function fixture(challenge='',trigger:Trigger='before'){
+type Layout='standard'|'gxp'|'unmasked'|'reveal';
+async function fixture(challenge='',trigger:Trigger='before',layout:Layout='standard'){
   const dir=await mkdtemp(path.join(tmpdir(),'cpm-login-'));
   cleanup.push(()=>rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}));
   const credFile=path.join(dir,'credentials.local.json');
@@ -23,14 +24,19 @@ async function fixture(challenge='',trigger:Trigger='before'){
   const credential={username:randomUUID(),password:randomUUID()};
   await writeFile(credFile,JSON.stringify({roles:{drafter:credential}}),'utf8');
   const events:string[]=[];
-  const html=`<!doctype html><html><meta charset="utf-8"><body>
-    <input name="username" hidden><input type="password" hidden>
-    <form id="login">
+  const fields=layout==='standard'?`
       <input name="username" autocomplete="username">
       <input name="password" type="password">
       <button type="submit" hidden>登录</button>
-      <button><span>登</span>    <span>录</span></button>
-    </form>
+      <button><span>登</span>    <span>录</span></button>`:`
+      <style>#pwd { -webkit-text-security: ${layout==='unmasked'?'none':'disc'}; }</style>
+      <input id="account" type="text" placeholder="请输入您的用户名" required>
+      <input id="pwd" type="text" name="password" autocomplete="new-password" required>
+      <div style="display:none"><input id="verificationCode" name="verificationCode" required></div>
+      <button id="sign-in" type="button" onclick="this.form.requestSubmit()">Sign in</button>`;
+  const html=`<!doctype html><html><meta charset="utf-8"><body>
+    <input name="username" hidden><input type="password" hidden>
+    <form id="login" novalidate>${fields}</form>
     <section id="challenge" ${trigger==='before'?'':'hidden'}>${challenge}</section>
     <div id="app" hidden><b id="user">演示起草人</b><b id="org">成都分公司</b></div>
     <script>
@@ -44,12 +50,16 @@ async function fixture(challenge='',trigger:Trigger='before'){
         return xhr.status===200;
       }
       form.oninput=event=>{
-        record(event.target.name);
-        if('${trigger}'==='username'&&event.target.name==='username')show();
+        const key=event.target.id==='account'?'username':event.target.name;
+        record(key);
+        if('${trigger}'==='username'&&key==='username')show();
+        if('${layout}'==='reveal'&&key==='username')document.getElementById('pwd').style.webkitTextSecurity='none';
       };
       form.onsubmit=event=>{
         event.preventDefault();
-        if(!record('submit',new URLSearchParams(new FormData(form))))return;
+        const fields=new FormData(form);
+        if('${layout}'!=='standard')fields.set('username',document.getElementById('account').value);
+        if(!record('submit',new URLSearchParams(fields)))return;
         if('${trigger}'==='submit'){show();return}
         form.hidden=true;
         document.getElementById('app').hidden=false;
@@ -96,6 +106,30 @@ async function fixture(challenge='',trigger:Trigger='before'){
 }
 
 describe('本地凭据自动登录与验证码护栏',()=>{
+  it('GXP 同一表单按 #account、CSS 遮蔽的文本框 #pwd 和 #sign-in 登录一次',async()=>{
+    const {driver,events,safe}=await fixture('','before','gxp');
+    const result=await driver.login('drafter');
+    safe(result);
+    expect(result).toMatchObject({loggedIn:true,autoLoginAttempted:true});
+    expect(events).toEqual(['username','password','submit']);
+  },20000);
+
+  it.each([
+    ['unmasked',[]],['reveal',['username']]
+  ] as const)('GXP 文本密码框 %s：遮蔽缺失或动态消失时不填写密码',async(layout,expected)=>{
+    const {driver,events}=await fixture('','before',layout);
+    await expect(driver.login('drafter')).rejects.toThrow('未遮蔽');
+    expect(events).toEqual(expected);
+  },20000);
+
+  it('GXP 输入用户名后出现验证码图片，密码不填写也不提交',async()=>{
+    const {driver,events,safe}=await fixture('<img id="verifycode" width="60" height="30">','username','gxp');
+    const result=await driver.login('drafter');
+    safe(result);
+    expect(result).toMatchObject({loggedIn:false,autoLoginAttempted:true,captchaRequired:true});
+    expect(events).toEqual(['username']);
+  },20000);
+
   it('宿主默认真正无头；旧 headless:false 配置不主动弹窗，仅显式 false 请求可见启动',async()=>{
     const {driver,opts}=await fixture();
     opts.headless=false;

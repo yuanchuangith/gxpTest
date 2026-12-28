@@ -83,7 +83,7 @@ describe('DMS 业务路径', () => {
     const steps = cases.flatMap(c=>c.steps);
     expect(steps.filter(s=>s.action==='workflow')).toEqual([
       {action:'workflow',flow:'change',instance:'changeNewInstance'},
-      {action:'workflow',flow:'new',instance:'newInstance'},
+      {action:'workflow',flow:'new',instance:'newInstance',qaChecks:['preview','allow_extend_edit']},
       {action:'workflow',flow:'change',instance:'changeRevisionInstance'},
       {action:'workflow',flow:'revision',instance:'revisionInstance',returnAt:'departmentReviewer'},
       {action:'workflow',flow:'revision',instance:'revisionInstance'}

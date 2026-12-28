@@ -66,10 +66,19 @@ it('Stop 只在安全边界交接；画面直接点击、连击、拖动、滚�
     const page=await view();
     const photo=page.locator('#monitor img');
     const resume=page.getByRole('button',{name:'完成，交还 AI'});
+    const full=page.getByRole('button',{name:'全屏',exact:true});
+    const expanded=page.locator('#viewer:fullscreen');
+    const subscriptions:string[]=[];
+    page.on('request',req=>{if(req.method()==='GET'&&req.url().endsWith('/live/yuan1'))subscriptions.push(req.url())});
+    expect(await full.isVisible()).toBe(false);
     await page.getByRole('button',{name:'开启实时画面'}).click();
     const stop=page.getByRole('button',{name:/Stop.*停止 AI/});
     await stop.waitFor();
     await capture(page,'control-ai');
+    await full.click();
+    await expanded.waitFor();
+    await page.setViewportSize({width:1300,height:550});
+    await capture(page,'control-fullscreen');
     const reply=page.waitForResponse(r=>r.url().endsWith('/control'));
     await stop.click();
     expect((await reply).status()).toBe(204);
@@ -79,7 +88,11 @@ it('Stop 只在安全边界交接；画面直接点击、连击、拖动、滚�
     gate.resolve();
     await resume.waitFor();
     await page.getByText('由你操作',{exact:true}).waitFor();
-    await capture(page,'control-human');
+    await capture(page,'control-fullscreen-human');
+    const bounds=(await photo.boundingBox())!;
+    expect(bounds.width).toBeGreaterThan(984);
+    expect(bounds.width).toBeLessThan(1300);
+    expect(bounds.width/bounds.height).toBeCloseTo(984/345,2);
     const at=async(id:string)=>{
       const target=(await source.locator(id).boundingBox())!,image=(await photo.boundingBox())!;
       return [image.x+(target.x+target.width/2)/984*image.width,
@@ -99,6 +112,15 @@ it('Stop 只在安全边界交接；画面直接点击、连击、拖动、滚�
     await expect.poll(()=>source.locator('#field').inputValue(),{timeout:5000}).toBe('变更说明');
     expect(inputs().filter(i=>i.type==='text')).toEqual([{type:'text',text:'变更'},{type:'text',text:'说明'}]);
     expect(inputs()).toContainEqual({type:'key',key:'Control+a'});
+    await page.keyboard.press('Escape');
+    await expanded.waitFor({state:'detached'});
+    expect(inputs()).not.toContainEqual({type:'key',key:'Escape'});
+    await resume.waitFor();
+    await page.setViewportSize({width:1300,height:1060});
+    await capture(page,'control-human');
+    await full.click();
+    await expanded.waitFor();
+    expect(subscriptions).toHaveLength(1);
     const button=await at('#confirm');
     await page.mouse.dblclick(...button);
     await expect.poll(()=>source.locator('body').getAttribute('data-doubled'),{timeout:5000}).toBe('yes');
@@ -113,6 +135,7 @@ it('Stop 只在安全边界交接；画面直接点击、连击、拖动、滚�
     await ime.send('Input.imeSetComposition',{text:'unfinished',selectionStart:10,selectionEnd:10});
     await source.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<input type="password">'));
     await page.getByText('登录认证中（画面已隐藏）').waitFor();
+    await expanded.waitFor({state:'detached'});
     expect(await resume.isVisible()).toBe(false);
     expect(await photo.getAttribute('src')).toBeNull();
     expect(await page.locator('#type-target').isDisabled()).toBe(true);
@@ -145,6 +168,9 @@ it('人工请求只提醒不自动开画面；其他看板无权抢占，断开�
     await request.getByRole('button',{name:'查看画面'}).click();
     const claim=page.getByRole('button',{name:'接管操作'});
     await claim.waitFor();
+    await page.getByRole('button',{name:'全屏',exact:true}).click();
+    await page.getByRole('button',{name:'退出全屏'}).click();
+    await page.locator('#viewer:fullscreen').waitFor({state:'detached'});
     expect(commands).not.toHaveBeenCalled();
     await claim.click();
     await page.getByRole('button',{name:'完成，交还 AI'}).waitFor();

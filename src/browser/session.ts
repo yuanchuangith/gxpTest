@@ -1,28 +1,47 @@
-import type { BrowserContext, Page, Request } from 'playwright';
+import { errors, type BrowserContext, type Page, type Request } from 'playwright';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Blocked, type BrowserOptions, type UiStep } from '../types.js';
-import { one } from '../adapters/dom.js';
-import { resolveRoleCredential, resolveLaneCredential, type ResolvedCredential } from '../credentials.js';
+import { effectiveList, legacyList, one, openFormButton, toolbarRadio } from '../adapters/dom.js';
+import { CredentialError, resolveRoleCredential, resolveLaneCredential, type ResolvedCredential } from '../credentials.js';
 import { AccountPolicyBlocked, accountKey, assertAccountAllowed, isAccountAllowed, type AccountPolicy, type Settings } from '../config.js';
 import { ChromiumPool } from './pool.js';
 import { PageTelemetry } from './telemetry.js';
 import { LoginRequired } from './login.js';
+import { loginFields, loginPassword } from './login-form.js';
+import { IdentityUnavailable, verifiedAccount, verifiedUser, visibleAccount, visibleUser } from './identity.js';
+import type { SessionEvent } from './lifecycle.js';
 
-interface Session { identity:string; orgName:string; orgId?:string }
+interface Organization { orgName:string; orgId?:string }
+interface Session extends Organization { identity:string }
 interface Account {
   page:Page; context:BrowserContext; telemetry:PageTelemetry; headless:boolean; pin?:Session;
   role:string; autoLogin:boolean; authenticating?:boolean; attempted?:boolean; route?:string;
   owner:Sessions; binding:string; menuRoutes:Map<string,string>;
+  stage?:SessionEvent['stage'];
 }
 type LoginState={loggedIn:boolean;autoLoginAttempted:boolean;captchaRequired?:boolean;message?:string};
+type LoginCheck=LoginState&{reason?:'missing'|'unrecognized'};
 type LoginResult=LoginState&{role:string;readyForLogin:boolean;reused:boolean;headless:boolean;background:boolean};
+class IdentityConflict extends Blocked {}
+function failureStage(error:unknown):SessionEvent['stage']{
+  if(error instanceof CredentialError)return 'missing';
+  if(error instanceof IdentityUnavailable)return 'unverified';
+  if(error instanceof AccountPolicyBlocked||error instanceof IdentityConflict)return 'conflict';
+  return 'blocked';
+}
 type NavControl = { kind:'menuItem'|'openForm'; label:string; scope?:string };
 class SessionHub {
+  readonly existingOnly=new AsyncLocalStorage<boolean>();
   readonly drafts=new WeakSet<Page>();
+  // Only views sharing the physical page can continue an in-place edit.
+  // A URL or a persisted marker cannot restore a DOM owner after restart.
+  readonly editors=new WeakMap<Page,{id:string;matrixRun?:string;connected:()=>Promise<boolean>;release:()=>Promise<void>}>();
   readonly accounts=new Map<string,Account>();
+  readonly readers=new Map<string,Account>();
   readonly opening=new Map<string,Promise<LoginResult>>();
-  readonly hovered=new WeakMap<Page,string>();
+  readonly hovered=new WeakMap<Page,{name:string;documentKey?:symbol}>();
   readonly process:ChromiumPool;
-  org?:{orgName:string;orgId?:string};
+  org?:Organization;
   learning?:{role:string;page:string;target:Page;steps:UiStep[];menus:NavControl[]};
 
   constructor(readonly browser:BrowserOptions,readonly automation?:AccountPolicy){
@@ -31,7 +50,7 @@ class SessionHub {
 }
 export const challengeSelector=[
   '[autocomplete~=one-time-code]', '[data-sitekey]', 'iframe[src*="captcha" i]', 'iframe[title*="captcha" i]',
-  'img[src*="verify" i]', 'img[src*="captcha" i]', '.g-recaptcha', '.h-captcha',
+  'img[src*="verify" i]', 'img[src*="captcha" i]', 'img#verifycode', '.g-recaptcha', '.h-captcha',
   ...['captcha','otp','mfa','2fa','smsCode','sms_code','verifyCode','verificationCode','验证码','动态口令','动态码']
     .flatMap(term=>['id','name','placeholder','aria-label'].map(attr=>'input['+attr+'*="'+term+'" i]'))
 ].join(',');
@@ -47,8 +66,6 @@ function verification(frame:Page|import('playwright').Frame,custom?:string){
 async function needsOwner(page:Page,custom?:string){
   return (await Promise.all(page.frames().map(frame=>verification(frame,custom).isVisible()))).some(Boolean);
 }
-
-const effectiveScope = '[class*="pageContainer_"]:visible:has(button:text-is("变更")):has(button:text-is("新增"))';
 
 const analyticsHosts=new Set(['www.google-analytics.com','www.googletagmanager.com','hm.baidu.com','www.clarity.ms']);
 function decorative(req:Request,origins:Set<string>){
@@ -103,28 +120,47 @@ export class Sessions {
   private readonly initializing=new Set<BrowserContext>();
   private readonly starting=new Set<Promise<LoginResult>>();
   private recent?:{page:Page;url:string;role:string;at:number};
+  private reader?:Account;
   private revoked=false;
   private readonly origins: Set<string>;
   get drafts(){return this.hub.drafts}
+  get editors(){return this.hub.editors}
   private get accounts(){return this.hub.accounts}
   private get opening(){return this.hub.opening}
   private get hovered(){return this.hub.hovered}
 
   constructor(readonly config: BrowserOptions, private readonly autoLogin = true, private readonly environment?:string,
     private readonly automation?:AccountPolicy, private readonly pendingWrite?:(role:string)=>boolean,
-    hub?:SessionHub,readonly runId?:string) {
+    hub?:SessionHub,readonly runId?:string,private readonly notify?:(event:SessionEvent)=>void,
+    private readonly readOnly=false) {
     this.hub=hub??new SessionHub(config,automation);
     this.origins = new Set(config.allowedOrigins.map(secureOrigin));
     this.check(config.baseUrl);
   }
 
-  forLane(config:Settings,pendingWrite?:(role:string)=>boolean,runId=this.runId){
+  forLane(config:Settings,pendingWrite?:(role:string)=>boolean,runId=this.runId,readOnly=false){
     this.active();
     if((this.environment&&config.environment!==this.environment)||config.browser.baseUrl!==this.config.baseUrl||
         config.browser.allowedOrigins.some(url=>!this.origins.has(secureOrigin(url))))
       throw new Blocked('并行泳道不能切换测试环境或扩大站点范围');
     return new Sessions({...config.browser,profileDir:this.config.profileDir},this.autoLogin,this.environment,
-      config.automation,pendingWrite,this.hub,runId);
+      config.automation,pendingWrite,this.hub,runId,this.notify,readOnly);
+  }
+
+  private account(role:string){
+    const key=this.sessionKey(role);
+    // Even if closed mid-step, a reader must never fall back to the editor.
+    return this.reader?.binding===key?this.reader:this.accounts.get(key);
+  }
+
+  private signal(role:string,stage:SessionEvent['stage'],headless=true){
+    const account=accountKey(this.role(role).identity);
+    const entry=this.account(role);
+    if(entry&&entry.owner===this&&entry.role===role){
+      if(entry.stage===stage)return;
+      entry.stage=stage;
+    }
+    this.notify?.({runId:this.runId,role,account,stage,headless:entry?.headless??headless});
   }
 
   private active(){
@@ -133,6 +169,19 @@ export class Sessions {
 
   async prewarm(){this.active();await this.hub.process.prewarm()}
   hasOpenSessions(){return [...this.accounts.values()].some(a=>a.context.pages().some(p=>!p.isClosed()))}
+  withExistingSession<T>(operation:()=>Promise<T>){return this.hub.existingOnly.run(true,operation)}
+
+  // A passive inventory: no DOM reads, login attempts, page addresses or pins.
+  inventory():SessionEvent[]{
+    return [...this.accounts.values()].flatMap(entry=>{
+      const account=accountKey(entry.binding==='@login'?entry.pin?.identity??'':entry.binding);
+      if(entry.page.isClosed()||!account||account==='@login'||!isAccountAllowed(this.hub.automation,account))return [];
+      const stage=entry.owner.revoked?'blocked':
+        entry.authenticating?entry.stage&&!['ready','visible','signedIn'].includes(entry.stage)?entry.stage:'login':
+        entry.stage??(entry.pin?entry.headless?'ready':'visible':'unverified');
+      return [{account,runId:entry.owner.runId,role:entry.role,headless:entry.headless,stage}];
+    });
+  }
 
   check = (url: string) => {
     this.active();
@@ -164,11 +213,30 @@ export class Sessions {
     return Object.keys(this.config.roles).some(name=>pending(name)&&this.sessionKey(name)===key);
   }
 
+  ownsMatrix(role:string){
+    const account=this.account(role);
+    return !!(this.runId&&account&&account.owner.runId===this.runId&&account.role===role&&
+      this.editors.get(account.page)?.matrixRun===this.runId&&account.pin&&!account.authenticating&&
+      account.binding!=='@login'&&!this.hub.readers.has(account.binding));
+  }
+
+  usesReader(role:string){
+    const entry=this.account(role);
+    return !!(this.readOnly&&this.runId&&entry&&(entry===this.reader||
+      entry.owner.runId!==this.runId&&this.editors.get(entry.page)?.matrixRun));
+  }
+
   private async switchRole(role:string,account:Account){
     account.owner.active();
     if(account.role===role&&account.owner===this)return;
     if(accountKey(this.role(role).identity)!==account.binding)
       throw new Blocked('不能将动态登录目录与已绑定的测试身份混用');
+    if(this.ownsMatrix(role)&&!this.pending(role)&&!account.owner.pending(role)&&
+       !this.hub.learning&&account.context.pages().length===1&&await this.editors.get(account.page)!.connected()){
+      this.active();
+      account.owner=this;
+      return;
+    }
     // After a restart the root may already have opened the signed-in page
     // for the original checkpoint. Only its exact role may inspect the receipt.
     const recovering=this.runId&&this.pendingWrite?.(role)&&account.role===role&&
@@ -181,11 +249,12 @@ export class Sessions {
     this.active();
     account.owner=this;
     account.role=role;
+    account.stage=undefined;
   }
 
   get(role: string) {
     this.active();
-    const account = this.accounts.get(this.sessionKey(role));
+    const account = this.account(role);
     if (!account || account.page.isClosed()) throw new Blocked('请先登录测试账号：' + role);
     account.owner.active();
     this.check(account.page.url());
@@ -193,23 +262,25 @@ export class Sessions {
   }
 
   ready(role:string) {
-    const entry=this.accounts.get(this.sessionKey(role));
+    const entry=this.account(role);
     return {open:!!entry&&!entry.page.isClosed(),pinned:!!entry?.pin&&!entry.page.isClosed()};
   }
 
   /** The progress viewer must never create or sign in to a browser. */
-  livePage(identity:string):Page|'hidden'|undefined {
+  livePage(identity:string,includeVisible=false,runId?:string):Page|'hidden'|undefined {
     const id=accountKey(identity);
     if(!id||id==='@login'||!isAccountAllowed(this.automation,id))return;
-    const entry=this.accounts.get(id);
-    if(!entry||entry.page.isClosed())return;
-    if(entry.binding!==id||!entry.headless||entry.authenticating||entry.owner.revoked||
+    const reader=this.hub.readers.get(id);
+    const entry=runId&&reader?.owner.runId===runId?reader:this.accounts.get(id);
+    if(!entry||entry.page.isClosed()||runId&&entry.owner.runId!==runId)return;
+    if(entry.binding!==id||(!entry.headless&&!includeVisible)||entry.authenticating||entry.owner.revoked||
         !entry.pin||accountKey(entry.pin.identity)!==id)return 'hidden';
     try{this.check(entry.page.url())}catch{return 'hidden'}
     return entry.page;
   }
 
   async login(role:string,background?:boolean,{manual=false}={}):Promise<LoginResult>{
+    if(this.hub.existingOnly.getStore())throw new LoginRequired('只读核实不登录或续登，请先处理原会话',role);
     this.active();
     this.recent=undefined;
     const account=this.sessionKey(role);
@@ -226,6 +297,10 @@ export class Sessions {
     this.opening.set(account,work);
     this.starting.add(work);
     try{return await work}
+    catch(error){
+      this.signal(role,failureStage(error),background!==false);
+      throw error;
+    }
     finally{
       this.starting.delete(work);
       if(this.opening.get(account)===work)this.opening.delete(account);
@@ -237,12 +312,14 @@ export class Sessions {
     const opened=this.accounts.get(account);
     if(!this.pendingWrite?.(role)&&this.pending(role))
       throw new Blocked('同一账号的其他角色有待核写入，请先核对原回执');
+    if(this.reader)throw new Blocked('只读标签不能重登或切换账号');
+    if(opened&&headless&&this.usesReader(role))return this.openReader(role,opened);
     const inspect=async(entry:Account,reused:boolean)=>{
       try{
         this.check(entry.page.url());
         await this.switchRole(role,entry);
         entry.autoLogin=allowAttempt;
-        const state=await this.loginState(role,entry,allowAttempt,!reused);
+        const {reason,...state}=await this.loginState(role,entry,allowAttempt,!reused);
         this.check(entry.page.url());
         if(state.loggedIn){
           if(entry.pin&&entry.authenticating){
@@ -263,15 +340,24 @@ export class Sessions {
           this.active();
           entry.authenticating=false;
           entry.attempted=false;
-        }else if(entry.headless&&entry.authenticating){
+          this.signal(role,entry.pin?(entry.headless?'ready':'visible'):'signedIn');
+        }else{
+          this.signal(role,state.captchaRequired?'challenge':reason??'manual');
+        }
+        const unknownStartup=reason==='unrecognized'&&!entry.authenticating&&!entry.pin&&!reused;
+        if(!state.loggedIn&&entry.headless&&(entry.authenticating||unknownStartup)){
           const challengeOnly=state.captchaRequired&&!entry.pin?'challenge':undefined;
           if(state.captchaRequired&&entry.pin&&await entry.page.locator(this.config.identitySelector).filter({visible:true}).count())
             throw new Blocked('已登录业务页触发身份验证，已保留当前页面，请本人核对');
           if(this.pending(role)||await this.protectedPage(entry.page,challengeOnly))
             throw new Blocked('检测到身份验证且有待核写入、草稿或弹窗，已保留现场，请本人先核对原回执');
+          if(unknownStartup&&await entry.page.locator('input,textarea,[contenteditable=true]').filter({visible:true})
+            .evaluateAll(inputs=>inputs.some(el=>('value' in el?el.value:el.textContent))))
+            throw new Blocked('未识别登录页，页面已有输入，已保留现场');
+          entry.authenticating=true;
           await entry.context.close();
-          const reason=state.captchaRequired?'检测到验证码、OTP 或多因素验证':state.message?.replace(/。$/,'')??'登录未完成';
-          state.message=reason+'。后台登录页已关闭，请本人显式调用 open_test_browser({role:'+
+          const message=state.captchaRequired?'检测到验证码、OTP 或多因素验证':state.message?.replace(/。$/,'')??'登录未完成';
+          state.message=message+'。后台登录页已关闭，请本人显式调用 open_test_browser({role:'+
             JSON.stringify(role)+',headless:false,autoLogin:false}) 在可见窗口处理。';
         }
         return {role,readyForLogin:!entry.headless,reused,headless:entry.headless,
@@ -285,6 +371,7 @@ export class Sessions {
     if(opened&&!opened.page.isClosed())return inspect(opened,true);
     if(opened?.context.pages().some(p=>!p.isClosed()))throw new Blocked('原账号还有其他页签，请先核对未保存内容');
     if(opened)await opened.context.close();
+    this.signal(role,'launching',headless);
     const {config} = this;
     // Creating a fresh Chrome profile and loading its first document share
     // the startup budget. A short form-control timeout applies only afterwards.
@@ -317,7 +404,9 @@ export class Sessions {
       page.on('framenavigated',frame=>{
         if (frame === page.mainFrame()) {
           // A forced login redirect does not prove the business draft was saved.
-          this.hovered.delete(page);
+          // A hash change keeps the GXP document. A reload cannot reuse its
+          // verified profile key, even if the page and account look identical.
+          if(!this.hovered.get(page)?.documentKey)this.hovered.delete(page);
           entry.owner.recent=undefined;
         }
       });
@@ -332,16 +421,61 @@ export class Sessions {
     // Register before inspecting. A role conflict or draft must retain its page.
     this.accounts.set(account,entry);
     context.on('close',()=>{
-      if (this.accounts.get(account)?.context===context)this.accounts.delete(account);
+      if(this.accounts.get(account)?.context!==context)return;
+      // Preserve the reason shown for an automatically dismissed headless
+      // sign-in page, but report when the owner closes a visible login window.
+      if(!entry.headless||!entry.authenticating)entry.owner.signal(entry.role,'closed');
+      this.accounts.delete(account);
     });
     return inspect(entry,false);
+  }
+
+  /** A calibrated read may borrow the authenticated context, never the
+   * page, login flow or pin belonging to a suspended S01 form. */
+  private async openReader(role:string,original:Account):Promise<LoginResult>{
+    const {binding,context,page:source,owner,pin}=original;
+    owner.active();
+    const editor=this.editors.get(source);
+    if(!original.headless||original.authenticating||!pin||binding==='@login'||accountKey(pin.identity)!==binding||
+       accountKey(this.role(role).identity)!==binding||original.role!==role||!editor||editor.matrixRun!==owner.runId||
+       this.pending(role)||owner.pending(role)||this.hub.learning||this.hub.readers.has(binding)||
+       source.isClosed()||context.pages().length!==1||!await editor.connected()||
+       await source.locator('.ant-modal:visible,.layui-layer:visible,[role=dialog]:visible,.ant-select-dropdown:visible').count())
+      throw new Blocked('原审批页有未确认状态，不另开只读标签');
+    this.check(source.url());
+    const page=await context.newPage();
+    const reader:Account={owner:this,binding,context,page,headless:true,role,autoLogin:false,
+      menuRoutes:new Map(),telemetry:new PageTelemetry()};
+    this.reader=reader;
+    this.hub.readers.set(binding,reader);
+    page.on('close',()=>{if(this.hub.readers.get(binding)===reader)this.hub.readers.delete(binding)});
+    try{
+      this.active();
+      await page.goto(this.config.baseUrl,{waitUntil:'domcontentloaded'});
+      this.check(page.url());
+      const actual=await this.withExistingSession(()=>this.session(role,true));
+      if(accountKey(actual.identity)!==binding||actual.orgId!==pin.orgId||actual.orgName!==pin.orgName||
+         !await editor.connected())throw new Blocked('只读标签与原审批页的账号、机构或页面不一致');
+      return {role,readyForLogin:false,reused:true,headless:true,background:true,loggedIn:true,autoLoginAttempted:false};
+    }catch(error){
+      await page.close().catch(()=>{});
+      if(error instanceof Blocked)throw error;
+      throw new Blocked('无法复用原登录状态打开只读标签，不重登或切换原审批页');
+    }
+  }
+
+  async releaseReader(){
+    const reader=this.reader;
+    if(!reader||reader.page.isClosed())return;
+    if(this.pending(reader.role)||this.hub.learning?.target===reader.page||await this.protectedPage(reader.page,'reader'))return;
+    await reader.page.close();
   }
 
   private verifyIdentity(role:string,identity:string,pin?:Session){
     assertAccountAllowed(this.automation,identity,'页面');
     const expected=accountKey(this.role(role).identity);
     if((expected!=='@login'&&accountKey(identity)!==expected)||(pin&&accountKey(pin.identity)!==accountKey(identity)))
-      throw new Blocked('当前账号与指定测试身份不一致：'+role);
+      throw new IdentityConflict('当前账号与指定测试身份不一致：'+role);
   }
 
   private credential(role:string){
@@ -352,10 +486,10 @@ export class Sessions {
     return resolveRoleCredential(role,undefined,root);
   }
 
-  private async protectedPage(page:Page,ignore?:'expired'|'challenge'){
-    if(this.drafts.has(page)||page.context().pages().length!==1)return true;
+  private async protectedPage(page:Page,ignore?:'expired'|'challenge'|'reader'){
+    if(this.drafts.has(page)||this.editors.has(page)||page.context().pages().length!==(ignore==='reader'?2:1))return true;
     return (await Promise.all(page.frames().map(frame=>{
-      const unsaved=frame.locator('[data-unsaved=true],[data-dirty=true],.ant-drawer-open,.gui-signature,input.gxpPassword');
+      const unsaved=frame.locator('[data-unsaved=true],[data-dirty=true],.ant-drawer-open,.ant-select-dropdown,.gui-signature,input.gxpPassword');
       let dialogs=frame.locator('.ant-modal,.layui-layer,[role=dialog],[role=alertdialog]');
       if(ignore==='expired'&&frame===page.mainFrame()){
         // A bare expiry notice is not an unsaved business form.
@@ -369,12 +503,12 @@ export class Sessions {
     }))).some(Boolean);
   }
 
-  private async loginState(role:string,entry:Account,allowAttempt:boolean,fresh:boolean,redirected=false):Promise<LoginState>{
+  private async loginState(role:string,entry:Account,allowAttempt:boolean,fresh:boolean,redirected=false):Promise<LoginCheck>{
     const {page}=entry;
     const {baseUrl,identitySelector,timeoutMs}=this.config;
     const origin=secureOrigin(baseUrl);
     const identity=page.locator(identitySelector).filter({visible:true});
-    const password=page.locator('input[type=password]:visible');
+    const password=loginPassword(page);
     const notice=page.getByText(displacedText).filter({visible:true}).first();
     await identity.or(password).or(verification(page)).or(notice).first().waitFor({state:'visible',timeout:timeoutMs}).catch(()=>{});
     if(await needsOwner(page)){entry.authenticating=true;return challenge()}
@@ -384,15 +518,16 @@ export class Sessions {
         throw new Blocked('账号在其他地方登录或会话失效，有待核写入或草稿，已保留原单，不重登');
       if(!allowAttempt||redirected||entry.attempted||secureOrigin(page.url())!==origin)
         throw new Blocked('会话失效，请本人核对登录状态，不重复提交');
-      if(await identity.count())this.verifyIdentity(role,await marker(page,identitySelector,'当前登录用户',timeoutMs),entry.pin);
+      if(await identity.count())this.verifyIdentity(role,await verifiedAccount(page,identitySelector,origin,timeoutMs),entry.pin);
       // GXP may leave a stale identity behind its sign-out dialog. Open only
       // the configured home page; no logout clicks or global cookie cleanup.
       await page.goto(baseUrl,{waitUntil:'domcontentloaded'});
       return this.loginState(role,entry,true,false,true);
     }
     if(await identity.count()){
-      const actual=await marker(page,identitySelector,'当前登录用户',timeoutMs);
+      if(!entry.pin||entry.authenticating)this.signal(role,'identity');
       try{
+        const actual=await verifiedAccount(page,identitySelector,origin,timeoutMs,!!entry.authenticating);
         this.verifyIdentity(role,actual,entry.pin);
         return {loggedIn:true,autoLoginAttempted:false};
       }catch(error){
@@ -418,6 +553,7 @@ export class Sessions {
     }
     const login=await password.count()>0;
     if(login){
+      this.signal(role,'login');
       entry.authenticating=true;
       if(this.pending(role))throw new Blocked('有待核写入，已保留现场，请先核对原回执，不自动重登');
       if(entry.attempted)return {loggedIn:false,autoLoginAttempted:false,message:'登录尚未确认，请本人核对原窗口，不重复提交'};
@@ -425,29 +561,26 @@ export class Sessions {
         if(secureOrigin(page.url())!==origin)throw new Blocked('登录页与登记的测试站点不同，未填写账号');
         if(await this.protectedPage(page))throw new Blocked('有未保存草稿或弹窗，请本人核对原窗口，不自动登录');
         const cred=this.credential(role);
-        if(!cred)return {loggedIn:false,autoLoginAttempted:false,
+        if(!cred)return {loggedIn:false,autoLoginAttempted:false,reason:'missing',
           message:'请本人在终端运行 gxp-test.cmd set-account --role '+role+' 或手动登录专用窗口'};
         return this.tryAutoLogin(role,entry,cred);
       }
     }
-    return {loggedIn:false,autoLoginAttempted:false,message:login?
+    return {loggedIn:false,autoLoginAttempted:false,reason:login?undefined:'unrecognized',message:login?
       '需要本人在可见的专用 Chrome 登录，验证码也由本人填写。':'未识别到登录身份，请核对页面加载和身份定位。'};
   }
 
   /** One local login attempt. A human challenge takes precedence at every transition. */
-  private async tryAutoLogin(role:string,entry:Account,cred:ResolvedCredential):Promise<LoginState>{
+  private async tryAutoLogin(role:string,entry:Account,cred:ResolvedCredential):Promise<LoginCheck>{
     const {page}=entry;
     const {identitySelector,timeoutMs,baseUrl}=this.config;
     const origin=secureOrigin(baseUrl);
     const idLoc=page.locator(identitySelector).filter({visible:true});
     const requiresOwner=()=>needsOwner(page,cred.selectors.captchaSelector);
     if(await requiresOwner())return challenge();
-    const userInput=page.locator(cred.selectors.usernameSelector).filter({visible:true})
-      .and(page.locator('input:not([type=password],[type=hidden],[placeholder*="验证码"],[name*="captcha" i],[id*="captcha" i])'));
-    const passInput=page.locator(cred.selectors.passwordSelector).and(page.locator('input[type=password]:visible'));
-    const submit=page.locator(cred.selectors.submitSelector).filter({visible:true});
+    const {userInput,passInput,submit,assertMaskedPassword}=await loginFields(page,cred.selectors);
     const counts=await Promise.all([userInput,passInput,submit].map(loc=>loc.count()));
-    if(counts.some(count=>count!==1))return {loggedIn:false,autoLoginAttempted:false,
+    if(counts.some(count=>count!==1))return {loggedIn:false,autoLoginAttempted:false,reason:'unrecognized',
       message:'无法唯一定位账号、密码或登录按钮，请核对 credentials.local.json 中的选择器'};
     const stillLogin=async()=>{
       if(secureOrigin(page.url())!==origin||await idLoc.count()||await this.protectedPage(page))
@@ -456,6 +589,7 @@ export class Sessions {
       const buttonSite=await submit.evaluate(button=>button.hasAttribute('formaction')?(button as HTMLButtonElement).formAction:undefined);
       if((formSite&&secureOrigin(formSite)!==origin)||(buttonSite&&secureOrigin(buttonSite)!==origin))
         throw new Blocked('登录表单目标站点不符');
+      await assertMaskedPassword();
     };
     if(await passInput.evaluate(n=>!!(n as HTMLInputElement).value))
       throw new Blocked('登录框已填写，请本人处理原窗口');
@@ -477,40 +611,55 @@ export class Sessions {
     if(await requiresOwner())return challenge(true);
     if(!await idLoc.count())return {loggedIn:false,autoLoginAttempted:true,
       message:'登录未确认，请本人核对账号或在可见窗口检查验证码，不要自动重试。'};
-    this.verifyIdentity(role,await marker(page,identitySelector,'当前登录用户',timeoutMs),entry.pin);
+    this.signal(role,'identity');
+    this.verifyIdentity(role,await verifiedAccount(page,identitySelector,origin,timeoutMs,true),entry.pin);
     return {loggedIn:true,autoLoginAttempted:true,message:'自动登录成功'};
   }
 
-  private async organization(page:Page) {
+  private async organization(page:Page,verifiedName?:string) {
     const {orgSelector,orgHoverSelector,timeoutMs}=this.config;
-    const read = async () => {
-      const loc = page.locator(orgSelector).filter({visible:true});
-      await loc.first().waitFor({state:'attached',timeout:timeoutMs}).catch(()=>{
-        throw new Blocked('未找到默认登录机构');
-      });
-      const texts = [...new Set((await loc.allInnerTexts()).map(t => t.trim()).filter(Boolean))];
-      if (texts.length !== 1 || texts[0] === '@login') {
-        throw new Blocked(texts.length > 1 ? '默认登录机构不唯一，请限定页面、行或弹窗范围' : '无法读取默认登录机构');
-      }
-      return texts[0];
+    if(!orgHoverSelector)return marker(page,orgSelector,'默认登录机构',timeoutMs);
+    const loc=page.locator(orgSelector).filter({visible:true});
+    const read=async()=>{
+      const texts=await loc.allInnerTexts();
+      if(texts.length>1)throw new Blocked('默认登录机构不唯一，请限定页面、行或弹窗范围');
+      const name=texts[0]?.trim();
+      return name&&name!=='@login'?name:undefined;
     };
-    if (!orgHoverSelector || await page.locator(orgSelector).filter({visible:true}).count()) return read();
-    const cached = this.hovered.get(page);
-    if(cached){
-      const hidden=await page.locator(orgSelector).allTextContents();
-      if(!hidden.length||hidden.length===1&&hidden[0].trim()===cached)return cached;
+    const inline=await read();
+    if(inline)return inline;
+    if(verifiedName){
+      // Do not hover over the avatar while a handed-back picker is open.
+      // A conflicting marker left in a hidden popover must still stop us.
+      const labels=await page.locator(orgSelector).allTextContents();
+      const hidden=labels.length===1?labels[0].trim():'';
+      return hidden&&hidden!=='@login'?hidden:verifiedName;
     }
-    const trigger = await one(page.locator(orgHoverSelector).filter({visible:true}),'机构菜单入口',timeoutMs);
-    try {
-      await trigger.hover();
-      const org = await read();
-      this.hovered.set(page,org);
-      return org;
-    } finally {
-      // Never select an organization. GXP displays the current one on hover.
-      await page.mouse.move(0,0);
-      await page.locator(orgSelector).first().waitFor({state:'hidden',timeout:timeoutMs}).catch(()=>{});
+    const trigger=page.locator(orgHoverSelector).filter({visible:true});
+    const timeout=Math.min(1200,timeoutMs);
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        await trigger.hover({timeout});
+        await loc.first().waitFor({state:'attached',timeout});
+        const org=await read();
+        if(org)return org;
+      }catch(error){
+        if(error instanceof Blocked)throw error;
+        if(!(error instanceof errors.TimeoutError))throw new Blocked('无法核实机构菜单入口，请检查页面与机构定位');
+      }finally{
+        // Leave the avatar before a retry, never click or change organization.
+        await page.mouse.move(0,0);
+        await loc.first().waitFor({state:'hidden',timeout}).catch(()=>{});
+      }
     }
+    return read();
+  }
+
+  private verifyOrganization(name:string,id:string|undefined,profile?:Partial<Organization>){
+    const scope=this.config.orgName, bound=this.hub.org;
+    if((scope!=='@login'&&scope!==name) || (bound&&(bound.orgName!==name||bound.orgId!==id))
+        || (profile?.orgName&&profile.orgName!==name) || (profile?.orgId&&profile.orgId!==id))
+      throw new Blocked('登录机构已变化或与测试范围不一致');
   }
 
   private rememberRoute(entry:Account) {
@@ -549,13 +698,28 @@ export class Sessions {
   }
 
   private async inspect(role: string, fresh=false, maskedEvidence=false): Promise<Session> {
+    if(maskedEvidence)return this.readSession(role,fresh,true);
+    try{
+      const session=await this.readSession(role,fresh,false);
+      this.signal(role,this.get(role).headless?'ready':'visible');
+      return session;
+    }catch(error){
+      const entry=this.account(role);
+      if(entry?.owner===this&&entry.role===role)this.hovered.delete(entry.page);
+      if(!(error instanceof LoginRequired)&&entry?.stage!=='challenge')
+        this.signal(role,failureStage(error));
+      throw error;
+    }
+  }
+
+  private async readSession(role:string,fresh:boolean,maskedEvidence:boolean):Promise<Session>{
     const account = this.get(role);
     const {page,pin} = account;
     // Capturing a redacted failure image may verify an existing pin, but must
     // not switch roles, start login or clear the live viewer's privacy pause.
     if(maskedEvidence&&(!pin||account.role!==role))throw new Blocked('仅允许当前已核实身份留存脱敏证据');
     await this.switchRole(role,account);
-    const {identitySelector,orgIdSelector,orgSelector,orgHoverSelector,timeoutMs,orgName} = this.config;
+    const {identitySelector,orgIdSelector,orgSelector,orgHoverSelector,timeoutMs} = this.config;
 
     // Fast path: when already pinned and not forcing a fresh org hover check, read identity
     // (and inline org if visible) in a single browser evaluate (~0.5ms instead of 3+ locator roundtrips).
@@ -571,23 +735,27 @@ export class Sessions {
             [...document.querySelectorAll(challengeSelector)].some(isVis),
           orgId:orgIds.length===1?(orgIds[0] as HTMLElement).innerText.trim():undefined,
           idCount: ids.length,
-          identity: ids.length === 1 ? ((ids[0] as HTMLElement).innerText || '').trim() : '',
+          personal: ids.length===1&&ids[0].matches('.inbiz-PersonalInfo-simpleview-name'),
+          identity: ids.length===1?(ids[0] as HTMLElement).innerText.trim():'',
           orgCount: orgs.length,
           hiddenOrg: !orgs.length&&allOrgs.length===1?allOrgs[0].textContent?.trim():undefined,
           org: orgs.length === 1 ? ((orgs[0] as HTMLElement).innerText || '').trim() : ''
         };
       }, {idSel: identitySelector, oSel: orgSelector,orgIdSelector,notices,expired:displacedText.source,challengeSelector}).catch(() => undefined);
 
-      if (quick && (!quick.interrupted||maskedEvidence) && quick.orgId===pin.orgId && quick.idCount === 1 && quick.identity && quick.identity !== '@login') {
-        this.verifyIdentity(role,quick.identity,pin);
-        const cached=this.hovered.get(page);
+      const profile=quick?.personal?await visibleUser(page,identitySelector):undefined;
+      const current=quick?.personal?profile?.account:quick?.identity;
+      const currentOrgId=orgIdSelector?quick?.orgId:profile?.orgId;
+      if (quick && (!quick.interrupted||maskedEvidence) && currentOrgId===pin.orgId && quick.idCount === 1 && current && current !== '@login') {
+        this.verifyIdentity(role,current,pin);
+        const proof=this.hovered.get(page);
+        const cached=proof&&proof.documentKey===profile?.documentKey?proof.name:undefined;
+        const hidden=quick.hiddenOrg==='@login'?undefined:quick.hiddenOrg;
         const cachedOrg = quick.orgCount === 1 && quick.org ? quick.org :
-          (!quick.orgCount&&orgHoverSelector&&cached ? quick.hiddenOrg||cached : undefined);
+          (!quick.orgCount&&orgHoverSelector&&cached ? hidden||cached : undefined);
         if (cachedOrg) {
           this.check(page.url());
-          if ((orgName !== '@login' && cachedOrg !== orgName) || (this.hub.org && this.hub.org.orgName !== cachedOrg)) {
-            throw new Blocked('登录机构已变化或与测试范围不一致');
-          }
+          this.verifyOrganization(cachedOrg,currentOrgId,profile);
           if(!maskedEvidence)this.rememberRoute(account);
           return {...pin};
         }
@@ -599,28 +767,49 @@ export class Sessions {
       const identityVisible=await page.locator(identitySelector).filter({visible:true}).count();
       if(challengeVisible){
         account.authenticating=true;
+        this.signal(role,'challenge');
         if(identityVisible||!pin)throw new Blocked(challenge().message);
       }
       if(pin&&!this.opening.has(this.sessionKey(role))&&(challengeVisible||
           await page.getByText(displacedText).filter({visible:true}).first().isVisible()||
-          (!identityVisible&&await page.locator('input[type=password]:visible').count()))){
+          (!identityVisible&&await loginPassword(page).count()))){
+        if(this.hub.existingOnly.getStore()||account===this.reader||this.editors.has(page)){
+          account.authenticating=true;
+          this.signal(role,challengeVisible?'challenge':'manual');
+          throw new LoginRequired('只读核实不登录或续登，请先处理原会话',role);
+        }
         const state=await this.login(role,undefined,{manual:!account.autoLogin});
-        if(!state.loggedIn)throw new LoginRequired(state.message??'请本人核对登录状态');
+        if(!state.loggedIn)throw new LoginRequired(state.message??'请本人核对登录状态',role);
         return {...pin};
       }
     }
-    const identity=await marker(page,identitySelector,'当前登录用户',timeoutMs);
+    if(!maskedEvidence&&!pin)this.signal(role,'identity');
+    const user=await verifiedUser(page,identitySelector,secureOrigin(this.config.baseUrl),timeoutMs,
+      !maskedEvidence&&!!pin&&fresh);
+    const identity=user.account;
     this.verifyIdentity(role,identity,pin);
-    const [organization,orgId] = await Promise.all([
-      this.organization(page),
+    const cached=this.hovered.get(page);
+    const sameDocument=pin&&!account.authenticating&&user.documentKey&&user.documentKey===cached?.documentKey;
+    const [domName,domId] = await Promise.all([
+      this.organization(page,sameDocument?cached.name:undefined),
       orgIdSelector ? marker(page,orgIdSelector,'机构编号',timeoutMs) : undefined
     ]);
     this.check(page.url());
-    if ((orgName !== '@login' && organization !== orgName)
-        || (this.hub.org && (this.hub.org.orgName !== organization || this.hub.org.orgId !== orgId))) {
-      throw new Blocked('登录机构已变化或与测试范围不一致');
+    if(!domName&&user.orgName&&!maskedEvidence&&await needsOwner(page)){
+      account.authenticating=true;
+      this.signal(role,'challenge');
+      throw new Blocked(challenge().message);
     }
+    // The popover may have timed out across a navigation or identity change.
+    // Use only the very same verified profile, never refetch to fill a gap.
+    if(user.documentKey&&await visibleUser(page,identitySelector)!==user)
+      throw new IdentityUnavailable('读取机构期间登录身份已变化，请重新核实当前账号');
+    const organization=domName??user.orgName;
+    const orgId=domId??user.orgId;
+    if(!organization)throw new Blocked('无法读取默认登录机构');
+    this.verifyOrganization(organization,orgId,user);
     if(maskedEvidence&&pin)return {...pin};
+    if(orgHoverSelector)this.hovered.set(page,{name:organization,documentKey:user.documentKey});
     this.hub.org ??= orgId ? {orgName:organization,orgId} : {orgName:organization};
     account.authenticating=false;
     account.attempted=false;
@@ -639,49 +828,58 @@ export class Sessions {
       if (!entry || source.page !== page || entry.target!==page || entry.steps.length >= 40) return;
       this.check(source.frame.url());
       if (typeof label !== 'string' || !label || label.length>50 || typeof area !== 'string') return;
-      if (area === 'effective' && ['新增','变更'].includes(label)) {
-        entry.menus.push({label,kind:'openForm',scope:effectiveScope});
+      if ((area === 'effective'||area==='legacy') && ['新增','变更'].includes(label)) {
+        entry.menus.push({label,kind:'openForm',scope:area==='effective'?effectiveList:legacyList});
       } else if (['top','left','menu'].includes(area)) {
         entry.menus.push({label,kind:'menuItem',...(area==='menu'?{}:{scope:'.pageContainer_'+area})});
       } else return;
       entry.steps.push({action:'click',component:'menu.' + entry.page + '.' + entry.menus.length});
     });
-    await context.addInitScript(() => {
+    await context.addInitScript(({listScope,openers,radio}) => {
       document.addEventListener('click',ev => {
         if (!ev.isTrusted || !(ev.target instanceof Element) ||
-          ev.target.closest('input,textarea,[contenteditable=true],[role=dialog],form,tbody')) return;
+          ev.target.closest('textarea,[contenteditable=true],[role=dialog],dialog,.ant-modal,.layui-layer,'+
+            '[data-row-key],[role=row],.TableBody,.ant-table-tbody,[data-write],[aria-disabled=true]')) return;
         const target = ev.target;
+        // Native label activation also emits an input click with detail=0.
+        if(target.matches('input')&&(!ev.detail||!target.closest(radio)))return;
+        const opener=target.closest(openers);
+        if(!opener&&target.closest('form,tbody'))return;
         const item = target.closest('[role=menuitem],.ant-menu-item,.ant-menu-submenu-title,'+
           '.edocMenu-normalItem,.edocMenu-popoverItem,.edocMenu-collMenuHeader');
         const region = target.closest('.pageContainer_top,.pageContainer_left');
-        const button = target.closest('button');
         let area = region?.matches('.pageContainer_top') ? 'top' : region ? 'left' : 'menu';
         let element = item || target;
         if (!item) {
           if (region && !target.closest('button,[role=button]')) {
             // Plain text is accepted only for the known GXP document navigation.
             if (!['文件','已生效文件'].includes(target.textContent?.trim() ?? '')) return;
-          } else if (button && !region) {
-            const list = button.closest('[class*="pageContainer_"]');
-            const buttons = list?.querySelectorAll('button') ?? [];
-            const labels = Array.from(buttons).filter(b=>b.getClientRects().length &&
-              !b.closest('tbody,form,[role=dialog]')).map(b=>b.innerText.replace(/\s/g,''));
-            if (!labels.includes('变更') || !labels.includes('新增')) return;
-            area = 'effective';
-            element = button;
+          } else if (opener && !region) {
+            const list=opener.closest('[class*="pageContainer_"]');
+            if(!list)return;
+            if(list.matches(listScope))area='effective';
+            else {
+              // Keep old custom list pages with the two visible native buttons.
+              const labels=Array.from(list.querySelectorAll<HTMLElement>('button')).filter(b=>
+                b.matches(openers)&&b.getClientRects().length).map(b=>b.innerText.replace(/\s/g,''));
+              if(!opener.matches('button')||!labels.includes('变更')||!labels.includes('新增'))return;
+              area='legacy';
+            }
+            element=opener;
           } else return;
         }
         if (!element.getClientRects().length || getComputedStyle(element).visibility==='hidden') return;
         const raw = (element as HTMLElement).innerText?.trim() ?? '';
-        const label = area==='effective' ? raw.replace(/\s/g,'') : raw;
-        if (!label || (area==='effective' && !['变更','新增'].includes(label))) return;
+        const form=area==='effective'||area==='legacy';
+        const label = form ? raw.replace(/\s/g,'') : raw;
+        if (!label || (form && !['变更','新增'].includes(label))) return;
         if (/^(保存|暂存|提交|发布|删除|终止|撤销|同意|审批|退回|退出登录|切换机构)$/.test(label.replace(/\s/g,''))) return;
         const binding = (window as unknown as {
           __cpmtestMenuSelection:(area:string,label:string)=>Promise<void>
         }).__cpmtestMenuSelection;
         void binding(area,label).catch(()=>{});
       },true);
-    });
+    },{listScope:effectiveList,openers:openFormButton+','+toolbarRadio,radio:toolbarRadio});
   }
 
   async learn(role:string, page:string, mode:'start'|'stop') {
@@ -726,9 +924,8 @@ export class Sessions {
         // Retain refreshed cookies only for the last verified account. Never
         // persist a challenge, an unbound page or a quarantined renderer.
         if(a.headless&&a.binding!=='@login'&&!a.authenticating&&!a.owner.revoked&&!a.page.isClosed()){
-          const current=await a.page.locator(this.config.identitySelector).filter({visible:true})
-            .allInnerTexts().catch(()=>[]);
-          if(current.length===1&&accountKey(current[0])===a.binding)
+          const current=await visibleAccount(a.page,this.config.identitySelector).catch(()=>undefined);
+          if(current&&accountKey(current)===a.binding)
             await this.hub.process.save(a.binding,a.context);
         }
       }finally{await a.context.close()}

@@ -40,7 +40,7 @@ export function sampleChecks(b:Batch,look:Look,emit:(name:string,since:number,ou
     }
   }
   const base=()=>({sourceId:b.vars.sourceId,parameters:p});
-  const workflow=(stage:'submitted'|'task'|'completed',task?:Approval)=>check({
+  const workflowSpec=(stage:'submitted'|'task'|'completed',task?:Approval):SampleCheck=>({
     template:'workflowReceipt',stage,scenario:p.scenario,sourceId:b.vars.sourceId,
     account:b.vars.loginAccount,incident:b.vars[instance],taskId:task?.taskId,node:task?.node
   });
@@ -52,20 +52,31 @@ export function sampleChecks(b:Batch,look:Look,emit:(name:string,since:number,ou
       if(e instanceof AssertionFailure)throw new Blocked('样本前置不满足：'+e.message);
       throw e;
     }
-    await workflow('completed');
+    await check(workflowSpec('completed'));
     if(key==='reissueSettlement')return check({template:key,...base()});
     if(key==='recordApplyPages')return check({template:key,...base(),saved:3,batch:b.batch});
     throw new Blocked('未知样板核库步骤');
   }
-  async function receipt(step:UiStep) {
-    if(step.receipt==='submitted')return workflow('submitted');
-    if(step.receipt==='combination')return check({template:'recordApplyDetails',...base()});
+  function receiptSpec(step:UiStep):SampleCheck {
+    if(step.receipt==='submitted')return workflowSpec('submitted');
+    if(step.receipt==='combination')return {template:'recordApplyDetails',...base()};
     if(!step.ordinal)throw new Blocked('缺少本批明细序号');
-    if(step.receipt==='detail')return check({template:'recordApplyPages',...base(),saved:step.ordinal,batch:b.batch});
+    if(step.receipt==='detail')return {template:'recordApplyPages',...base(),saved:step.ordinal,batch:b.batch};
     if(p.scenario!=='dms.reissue')throw new Blocked('回执不匹配');
     const adding=step.receipt==='objects';
-    return check({template:'reissueInput',...base(),objectCount:adding?step.ordinal:p.objects.length,
-      inputCount:adding?0:step.ordinal});
+    return {template:'reissueInput',...base(),objectCount:adding?step.ordinal:p.objects.length,
+      inputCount:adding?0:step.ordinal};
   }
-  return {database,receipt,verifyTask:(task:Approval)=>workflow('task',task)};
+  function signal(step:UiStep,task?:Approval){
+    if(!look.assertDb||step.action!=='click'||!step.write||(!task&&!step.receipt))return;
+    const spec=task?workflowSpec('task',task):receiptSpec(step);
+    const vars={...b.vars};
+    return {lookup:async()=>{
+      // A pending row can fail the assertion until the transaction commits.
+      // Only check() records the final assertion and updates batch variables.
+      try{return (await look.assertDb!(spec,vars,true)).passed}
+      catch(error){if(error instanceof AssertionFailure)return false;throw error}
+    }};
+  }
+  return {database,signal,receipt:(step:UiStep)=>check(receiptSpec(step)),verifyTask:(task:Approval)=>check(workflowSpec('task',task))};
 }

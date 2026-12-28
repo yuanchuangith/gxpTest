@@ -2,10 +2,13 @@ import type { CDPSession, Page } from 'playwright';
 import { maskedFields } from '../adapters/dom.js';
 import { challengeSelector, challengeText } from './session.js';
 import { accountKey } from '../config.js';
+import { visibleAccount } from './identity.js';
 
 export type LiveFrame={state:'hidden'|'idle'|'switched'}|{state:'frame';jpeg:string};
 type Listener=(frame:LiveFrame)=>void;
-export type LiveFeed=(progressId:string,identity:string,emit:Listener)=>()=>void;
+export type LiveFeed=((progressId:string,identity:string,emit:Listener)=>()=>void)&{
+  thumbnail?:(progressId:string,identity:string)=>Promise<LiveFrame>;
+};
 type Source=()=>Page|'hidden'|undefined;
 
 const privateInputs=maskedFields+','+challengeSelector+
@@ -16,11 +19,42 @@ const authentication=new RegExp(challengeText.source+'|其他地方登录|已在
 // Never transmit a canvas unless the current identity is unambiguous. A redirect,
 // detached frame or an authentication prompt invalidates the entire picture.
 export async function publicPage(page:Page,selector:string,identity:string){
-  const names=await page.locator(selector).filter({visible:true}).allInnerTexts();
-  if(names.length!==1||accountKey(names[0])!==identity)return false;
+  const current=await visibleAccount(page,selector);
+  if(!current||accountKey(current)!==identity)return false;
   const sensitive=await Promise.all(page.frames().map(frame=>
     frame.locator(privateInputs).or(frame.getByText(authentication)).filter({visible:true}).first().isVisible()));
   return !sensitive.some(Boolean);
+}
+
+// A thumbnail is a one-shot read, not a second screencast or a control
+// subscription. Discard a capture even when navigation returns to the same URL.
+async function thumbnail(source:Source,selector:string,identity:string):Promise<LiveFrame>{
+  const page=source();
+  if(!page||page==='hidden')return {state:page?'hidden':'idle'};
+  let revoked=false,cdp:CDPSession|undefined;
+  const revoke=()=>{revoked=true};
+  const allowed=async()=>!revoked&&source()===page&&await publicPage(page,selector,identity)&&
+    !revoked&&source()===page;
+  page.on('framenavigated',revoke);
+  page.on('close',revoke);
+  try{
+    if(!await allowed())return {state:'hidden'};
+    cdp=await page.context().newCDPSession(page);
+    // CDP clips in document coordinates, not viewport coordinates. A fixed
+    // (0,0) clip goes blank as soon as a long business form is scrolled.
+    const {cssVisualViewport:v}=await cdp.send('Page.getLayoutMetrics');
+    const {data}=await cdp.send('Page.captureScreenshot',{format:'jpeg',quality:55,captureBeyondViewport:false,
+      clip:{x:v.pageX,y:v.pageY,width:v.clientWidth,height:v.clientHeight,scale:Math.min(1,560/v.clientWidth)}});
+    await cdp.detach();cdp=undefined;
+    if(await allowed())return {state:'frame',jpeg:data};
+  }catch{
+    // A closing page or unavailable frame is not a public image.
+  }finally{
+    page.off('framenavigated',revoke);
+    page.off('close',revoke);
+    if(cdp)await cdp.detach().catch(()=>{});
+  }
+  return {state:'hidden'};
 }
 
 class Screen {
@@ -158,7 +192,7 @@ class Screen {
 export function liveFeed(resolve:(progressId:string,identity:string)=>ReturnType<Source>,selector:string):LiveFeed{
   let active:{key:string;screen:Screen}|undefined;
   let ready=Promise.resolve();
-  return (id,identity,emit)=>{
+  const feed:LiveFeed=(id,identity,emit)=>{
     const key=id+':'+identity;
     if(active?.key!==key){
       if(active)ready=active.screen.stop();
@@ -172,4 +206,6 @@ export function liveFeed(resolve:(progressId:string,identity:string)=>ReturnType
       ready=screen.stop();
     };
   };
+  feed.thumbnail=(id,identity)=>thumbnail(()=>resolve(id,identity),selector,identity);
+  return feed;
 }

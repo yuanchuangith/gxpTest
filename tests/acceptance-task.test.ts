@@ -8,7 +8,95 @@ import type { Row } from '../src/acceptance/state.js';
 const cleanup:Array<()=>void>=[];
 afterEach(()=>{for(const dispose of cleanup.splice(0).reverse())dispose();vi.unstubAllEnvs();vi.resetModules()});
 const published='f'.repeat(32);
+it('显式恢复仅识别同一流水的空复测；实际推进、待核或已获许可均不再分配机会',async()=>{
+  const {restoredChange}=await import('../src/acceptance/tasks.js');
+  const row:Row={id:'B2.switch',itemId:'B2',title:'切换',status:'BLOCKED',mode:'dedicated',attempts:[
+    {id:'attempt1',mode:'dedicated',lane:'W1',started:'1',ended:'2',outcome:'BLOCKED',seed:{
+      journalId:'seed',targetNodeId:'dms.doc_change_new',status:'BLOCKED',reused:[],created:[],exports:[],auditCount:0,
+      timings:{probeMs:0,seedMs:34038,verifyMs:0},evidence:[],batches:[{nodeId:'S01',caseId:'S01',batch:'W1-CPMTEST-11'}],
+      progress:{stage:'S01',index:1,total:1},blocked:{nodeId:'S01',reason:'定位失败'}}}
+  ]};
+  const explicit=[row.id];
+  expect(restoredChange(row,[])).toBe(false);
+  expect(restoredChange(row,explicit)).toBe(true);
+  row.retried=true;
+  const noop=structuredClone(row.attempts[0]);
+  Object.assign(noop,{id:'attempt2',started:'3',ended:'4'});
+  noop.seed!.blocked!.reason='旧执行器未启动';
+  row.attempts.push(noop);
+  expect(restoredChange(row,explicit)).toBe(true);
+  expect(restoredChange(row,['B2.child'])).toBe(false);
+  for(const patch of [
+    {lane:'W2'},{step:1},{pending:'submitChange'},{restartJournal:'seed'},{observed:true},
+    {seed:{...noop.seed!,journalId:'another'}},
+    {seed:{...noop.seed!,timings:{probeMs:0,seedMs:34039,verifyMs:0}}},
+    {seed:{...noop.seed!,auditCount:1}}
+  ])expect(restoredChange({...row,attempts:[row.attempts[0],{...noop,...patch}]},explicit)).toBe(false);
+  row.attempts.push({...noop,id:'attempt3'});
+  expect(restoredChange(row,explicit)).toBe(false);
+});
+
 const content='# 记录类型及限制编辑功能｜本次修改测试清单\n\n- [ ] **B8 属性变更入口（D-08）。**\n';
+it('发起补选只认用例声明、流程、操作和按钮；反例、重提及历史无流调用不补选',async()=>{
+  const {mayFillMatrix}=await import('../src/acceptance/native.js');
+  const {submitWrite,writePolicy}=await import('../src/acceptance/contract.js');
+  const {a4DraftAttempt,dmsBranches}=await import('../src/acceptance/dms.js');
+  const {rmsBranches}=await import('../src/acceptance/rms.js');
+  const branches=await dmsBranches();
+  const get=(id:string)=>branches.find(b=>b.id===id)!;
+  const launch={effect:'submit',operation:'start #17',control:'submitNew',flow:'new'} as const;
+  const policy=writePolicy([submitWrite('new',launch.operation,'fill'),'upload']);
+  expect(mayFillMatrix(policy,launch)).toBe(true);
+  expect(mayFillMatrix(policy,{...launch,flow:undefined})).toBe(false);
+  expect(mayFillMatrix(policy,{...launch,flow:undefined,control:undefined})).toBe(false);
+  expect(()=>mayFillMatrix(policy,{...launch,control:'submitRevision'})).toThrow('未授权发起');
+  expect(()=>mayFillMatrix({...policy,writes:[]},launch)).toThrow('未授权发起');
+  expect(()=>mayFillMatrix(get('A4.children'),{...launch,control:'submitChange',flow:'change',operation:'上传主子附件'}))
+    .toThrow('未授权发起');
+  expect(mayFillMatrix(get('A4.children'),{...launch,control:'submitChange',flow:'change',
+    operation:'准备或复用待执行变更（按需发起并办结）'})).toBe(true);
+  expect(mayFillMatrix(get('A4.children'),{...launch,flow:undefined,operation:a4DraftAttempt.operation})).toBe(false);
+  const rms=await rmsBranches();
+  const copy=rms.find(b=>b.id==='E4.2.mixed')!;
+  expect(()=>mayFillMatrix(copy,{...launch,operation:copy.writes[0],flow:'recordApply',control:'submitRecordApply'}))
+    .toThrow('未授权发起');
+  expect(rms.flatMap(b=>b.submissions??[]).every(s=>s.matrix==='preserve')).toBe(true);
+  expect(mayFillMatrix(get('B3.newSubmit'),{...launch,operation:'尝试提交（预期拦截）'})).toBe(false);
+  const qa=get('C5.1.revision'),revision={...launch,control:'submitRevision',flow:'revision'} as const;
+  expect(mayFillMatrix(qa,{...revision,operation:'准备本批申请并发起至指定节点'})).toBe(true);
+  expect(mayFillMatrix(qa,{...revision,operation:'重开重提'})).toBe(false);
+  expect(()=>mayFillMatrix(qa,{...launch,operation:'准备本批申请并发起至指定节点'})).toThrow('未授权发起');
+});
+it('DB 发起与同意只认本单的新流程及该待办的完成状态和动作码',async()=>{
+  const {beforeDb,afterDb}=await import('../src/acceptance/db-receipt.js');
+  const ctx={identity:'yuan1',role:'drafter',origin:'http://localhost',orgId:'O',orgName:'测试'};
+  const look={verifyScope:vi.fn(),getOrgId:()=>'O',readRaw:vi.fn()};
+  const reply=(row:object)=>look.readRaw.mockResolvedValueOnce({truncated:false,rows:[row]});
+  const write={action:'write',effect:'submit',operation:'本分支动作',component:'submitNew',objectId:'R1',
+    flow:'new',guards:[{component:'recordId',value:'R1'}],recipients:[],receipt:{mode:'db',expected:'inprocess'}} as const;
+  const pending={...write,id:'checkpoint',identity:'yuan1',role:'drafter',at:new Date().toISOString(),recipients:[]};
+  const draft={record_id:'R1',instance_id:null,flow_status:'draft',process_state:null};
+  reply(draft);
+  const proof=await beforeDb(look,ctx,'B23', {...write,guards:[...write.guards],recipients:[]});
+  reply({...draft,flow_status:'inprocess'});
+  expect(await afterDb(look,ctx,pending,proof)).toBeUndefined();
+  reply({...draft,flow_status:'inprocess',instance_id:'I1',process_state:'ACTIVE'});
+  expect(await afterDb(look,ctx,pending,proof)).toMatchObject({status:'inprocess',targetId:'R1',instance:'I1'});
+  const approve={...pending,effect:'approve',component:'agree',objectId:'I1',node:'复核',taskNumber:'T1',
+    guards:[{component:'taskInstance',value:'I1'}],receipt:{mode:'db',expected:'approved'}} as const;
+  const open={record_id:'R1',task_id:'T1',instance_id:'I1',ended:0,state:null,reason:null,operation:null};
+  reply(open);
+  const decision=await beforeDb(look,ctx,'B23',{...approve,guards:[...approve.guards],recipients:[]});
+  const done={...open,ended:1,state:150,reason:'completed',operation:'ProcessDesigner.approve'};
+  reply({...done,operation:'ProcessDesigner.return'});
+  expect(await afterDb(look,ctx,approve,decision)).toBeUndefined();
+  reply({...done,task_id:'T2'});
+  await expect(afterDb(look,ctx,approve,decision)).rejects.toThrow('同一审批任务');
+  reply(done);
+  expect(await afterDb(look,ctx,approve,decision)).toMatchObject({status:'approved',targetId:'R1',instance:'I1'});
+  expect(look.readRaw).toHaveBeenLastCalledWith('readonly_sql',expect.objectContaining({
+    params:{task:'T1',node:'复核',objectId:'I1',account:'yuan1',orgId:'O'}}));
+});
 it('F3 按分支实际结果区分失败和阻塞，不把环境问题单算成业务不符合',async()=>{
   const {summaryResult}=await import('../src/acceptance/results.js');
   const row=(status:Row['status'],id:string):Row=>({id,status,itemId:id,title:id,mode:'native',
@@ -16,12 +104,17 @@ it('F3 按分支实际结果区分失败和阻塞，不把环境问题单算成�
   const rows=[row('FAILED','A'),row('BLOCKED','B'),row('BLOCKED','C'),row('UNVERIFIED','D'),row('PASSED','E')];
   expect(summaryResult('F3',rows)).toEqual({status:'UNVERIFIED',message:'业务不符合待复测：1 个分支；阻塞：2；未验证：1'});
 });
-async function setup(codes=['CdeJBste','RdnrbHhJ']){
+async function setup(codes=['CdeJBste','RdnrbHhJ'],parallel=false){
   const dir=mkdtempSync(join(tmpdir(),'checklist-acceptance-'));
   cleanup.push(()=>rmSync(dir,{recursive:true,force:true,maxRetries:3}));
   const cfg=calibrated(dms());
   cfg.browser.roles.drafter.identity='yuan1';
   cfg.automation={allowedAccounts:['yuan1','yuan2'],excludedAccounts:['yuan'],dualSignAccounts:['Yuan','yuan1','yuan2']};
+  if(parallel){
+    const {automation}=JSON.parse(readFileSync('config/four-accounts.example.json','utf8'));
+    automation.parallel.singleRoles=Object.fromEntries(automation.allowedAccounts.map((id:string)=>[id,['drafter']]));
+    cfg.automation=automation;
+  }
   cfg.browser.orgName='隔离演示';
   cfg.browser.baseUrl='https://example.invalid/';
   cfg.browser.allowedOrigins=['https://example.invalid'];
@@ -45,6 +138,7 @@ async function setup(codes=['CdeJBste','RdnrbHhJ']){
   const {Service}=await import('../src/daemon/service.js');
   const look={
     fork(){return {...this}},
+    currentScope:vi.fn().mockResolvedValue({project_id:'PR',app_id:'APP',environment:'local-fixture'}),
     resolveOrgByName:vi.fn().mockResolvedValue('O'),verifyScope:vi.fn(),setOrgId:vi.fn(),check:vi.fn(),discover:vi.fn(),
     verifyPublication:vi.fn().mockResolvedValue(actions.map(r=>({code:r.code,refId:r.ref_id,designId:published,evidence:'published_baseline'})))
   };
@@ -79,8 +173,64 @@ async function setup(codes=['CdeJBste','RdnrbHhJ']){
     const claim={...base,operation,recipients:[],objectId:'UAT-test'};
     return {base,claim};
   };
-  return {plan,task,begin,restart,call,checklist,look,context,source,manualCases,driver:()=>service.driver};
+  return {plan,task,begin,restart,call,checklist,look,context,source,manualCases,driver:()=>service.driver,store:()=>service.store};
 }
+
+it('多清单各自调度；同文件排队、取消、交棒，重启逐任务保留原泳道和尝试',async()=>{
+  const {source,manualCases,checklist,call,task,restart}=await setup(undefined,true);
+  const second=join(dirname(checklist),'第二份-测试全程清单.md');
+  writeFileSync(second,content);
+  async function prepare(file:string){
+    const {importId}=await call({op:'import',source,checklist:file,manualCases});
+    return call({op:'plan',suite:'acceptance',importId});
+  }
+  const [a,b,c,d]=await Promise.all([prepare(checklist),prepare(second),prepare(checklist),prepare(checklist)]);
+  const start=(p:any)=>task('start',{planId:p.planId});
+  const state=()=>call({op:'doctor',detail:true});
+  const [left,right]=await Promise.all([start(a),start(b)]);
+  const groups=[left.readyBatches[0],right.readyBatches[0]];
+  expect(groups.map(g=>g.accounts).sort()).toEqual([['yuan1','yuan2'],['yuan3','yuan4']]);
+  expect((await start(c)).queue).toMatchObject({blockedBy:a.taskId,reason:'等待清单文件'});
+  expect((await start(d)).queue).toMatchObject({blockedBy:a.taskId});
+  expect((await state()).leases.held).toHaveLength(4);
+  await expect(call({op:'task',host:'codex',command:{action:'cancel',taskId:b.taskId}})).rejects.toThrow('宿主');
+  expect((await task('cancel',{taskId:d.taskId})).status).toBe('STOPPED');
+  expect((await state()).queue).toHaveLength(1);
+  await task('cancel',{taskId:a.taskId});
+  const after=await call({op:'status',taskId:c.taskId,waitFor:'settled'});
+  expect(after.readyBatches[0].accounts).toEqual(groups[0].accounts);
+  expect((await task('next',{taskId:b.taskId})).readyBatches[0].runId).toBe(groups[1].runId);
+  expect(new Set((await state()).activeTasks)).toEqual(new Set([b.taskId,c.taskId]));
+  restart();
+  expect((await state()).activeTasks).toEqual([]);
+  for(const [p,prior] of [[b,groups[1]],[c,after.readyBatches[0]]]){
+    expect((await call({op:'status',taskId:p.taskId})).status).toBe('PAUSED');
+    const resumed=await task('next',{taskId:p.taskId});
+    expect(resumed.readyBatches[0]).toMatchObject({runId:prior.runId,accounts:prior.accounts,lane:prior.lane});
+    expect(resumed.readyBatches[0].dispatchId).not.toBe(prior.dispatchId);
+    await task('cancel',{taskId:p.taskId});
+    await call({op:'status',taskId:p.taskId,waitFor:'settled'});
+  }
+  expect((await state()).leases).toEqual({held:[],waiting:[]});
+},25000);
+
+it('旧隐式原生断点不自动调起内置浏览器，明确续接才返回原尝试且不重写',async()=>{
+  const {task,begin,restart,store,call}=await setup();
+  const {base,claim}=await begin();
+  const receipt=await task('beforeWrite',claim);
+  const saved=store().get<any>('task',base.taskId);
+  const legacy=store().get<any>('checklist-plan',saved.planId);
+  delete legacy.request.executionMode;
+  store().put('checklist-plan',saved.planId,legacy);
+  restart();
+  const blocked=await task('next',{taskId:base.taskId});
+  expect(blocked).toMatchObject({status:'BLOCKED',phase:expect.stringContaining('原生断点')});
+  const resume=await task('next',{taskId:base.taskId,executionMode:'native'});
+  expect(resume).toMatchObject({status:'NEEDS_NATIVE',runId:base.runId,next:'bind'});
+  const original=await task('bind',base);
+  expect(original.checkpoint.id).toBe(receipt.checkpointId);
+  expect((await call({op:'status',taskId:base.taskId,detail:true})).results[0].attempts).toHaveLength(1);
+});
 const facts={id:'UAT-test',controls:['grade'],before:'N',after:'N',type:'pageRecord',extended:false,allowed:['edit'],observed:['edit']};
 it('仅为清单内唯一可执行目标计划造数；保留只读、专用备样链和原生边界',async()=>{
   const {source,manualCases,checklist,call}=await setup([
@@ -188,8 +338,8 @@ it('不接受漂移交接、原单越界和冒充通过；未决写入不重试'
   const {taskId,runId}=base;
   const done=await task('blocked',{taskId,runId,reason:'连接丢失'});
   expect(done).toMatchObject({status:'FINISHED',branches:{UNVERIFIED:1}});
-  await expect(task('retry',{taskId})).resolves.toMatchObject({status:'NEEDS_NATIVE',next:'bind'});
-  await task('cancel',{taskId});
+  await expect(task('retry',{taskId})).rejects.toThrow('可安全复测');
+  await expect(task('retry',{taskId,restored:['B8.attribute']})).rejects.toThrow('可安全复测');
   const p=await plan();
   writeFileSync(checklist,content+'变更');
   await expect(task('start',{planId:p.planId})).resolves.toMatchObject({status:'NEEDS_NATIVE',next:'bind'});
@@ -331,20 +481,26 @@ it.each([['codex','yuan1'],['antigravity','yuan1'],['codex','yuan'],['antigravit
   await plugin({op:'task',command:{action:'cancel',taskId:p.taskId}});
 });
 
-it('Antigravity 视觉排查留原生；未绑定时可回退，任务重开及交接刷新仍保持原单模式',async()=>{
+it('Antigravity 默认不回退；仅显式原生计划在重启与交接刷新后保持原生',async()=>{
   const {source,manualCases,checklist,call,task,restart}=await setup();
-  const plan=async()=>{
+  const plan=async(executionMode?:'native')=>{
     const {importId}=await call({op:'import',source,checklist,manualCases});
-    return call({op:'plan',suite:'acceptance',importId});
+    return call({op:'plan',suite:'acceptance',importId,executionMode});
   };
   writeFileSync(checklist,content.replace('入口','入口 previewer.html 排版排查'));
-  expect((await plan()).modes).toMatchObject({native:1,assisted:0});
+  const visual=await plan();
+  expect(visual.modes.native).toBe(0);
+  expect(visual.gaps[0].gaps.join()).toContain('版式观察');
   writeFileSync(checklist,content);
-  const {planId,taskId}=await plan();
+  const normal=await plan();
+  const batch=await task('start',{planId:normal.planId});
+  expect(batch).toMatchObject({status:'NEEDS_BATCH',fallbackAllowed:false});
+  await expect(task('fallback',{taskId:normal.taskId,runId:batch.runId,reason:'渲染排查'})).rejects.toThrow('不转原生');
+  await task('cancel',{taskId:normal.taskId});
+  const {planId,taskId}=await plan('native');
   const start=await task('start',{planId});
-  expect(start).toMatchObject({status:'NEEDS_BATCH',fallbackAllowed:true});
   const ref={taskId,runId:start.runId};
-  expect(await task('fallback',{...ref,reason:'渲染排查'})).toMatchObject({status:'NEEDS_NATIVE'});
+  expect(start).toMatchObject({status:'NEEDS_NATIVE'});
   restart();
   const file=join(dirname(source),'动作','CdeJBste','0'.repeat(32),'review_spec.json');
   writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,'utf8')),revision:'v2'}));

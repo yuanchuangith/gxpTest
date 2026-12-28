@@ -1,8 +1,8 @@
 import { z } from 'zod';
+import { submitWrite } from './contract.js';
 import { blank, check, count, equal, flows, mentioned, one, precondition, raw, rule, text, unique, type DmsRule } from './dms-proof.js';
 
 const seed='按本批准备独立测试实例，只处理许可节点，核实唯一实例号、任务号、节点、当前处理人和预览。';
-const setup='准备本批申请并发起至指定节点';
 const permissions=z.object({id:text,type:raw,flag:raw,editable:z.boolean(),controls:z.array(text),
   baseline:z.array(text),readOnly:z.boolean()});
 const controlFacts='{id,type,flag,editable,controls,baseline,readOnly}；editable 是开关能否手改，controls/其原权限 baseline 为可用操作名数组（扩展、查看、删除等）';
@@ -35,6 +35,7 @@ function validateDecision(result:z.infer<typeof qResult>,shouldBlock:boolean,cod
 
 export const qaRules:DmsRule[]=flows.flatMap(flow=>{
   const {key,name,base,list,submit}=flow;
+  const setup=submitWrite(key,'准备本批申请并发起至指定节点','fill');
   const actions=[base,list,'CdeJBste'];
   return [
     rule({
@@ -77,7 +78,7 @@ export const qaRules:DmsRule[]=flows.flatMap(flow=>{
     }),
     ...['main','child'].map((kind,i)=>rule({
       id:'C3.'+key+(i?'Child':'Main'),title:name+(i?'明细':'主件')+'：实际点击和失权',rule:'Q-02',
-      actions:[base,'CdeJBste','T59xSe8b'],writes:[setup,'切换来源和编辑属性','上传更新并撤销测试正文'],
+      actions:[base,'CdeJBste','T59xSe8b'],writes:['切换来源和编辑属性','上传更新并撤销测试正文'],
       procedure:['在可编辑起草页记录初始化至就绪前的禁用状态。依次执行'+steps.join('、')+'，留存操作前后文件版本、实际点击响应和普通按钮。',
         '失权仅用已授权的只读角色或权限变化样本；不修改权限。复查已打开旧入口和取消操作后的版本。'],
       expect:'合法 Y 仅在有权时开放，非 Y 或失权无法操作；取消不落版，普通动作条件保持。',
@@ -97,7 +98,7 @@ export const qaRules:DmsRule[]=flows.flatMap(flow=>{
       }
     })),
     rule({
-      id:'C4.'+key,title:name+'：发起版本、培训、跳过和重提',rule:'Q-03',actions:[submit,base],writes:[setup,'办理培训或跳过节点','退回并重提'],
+      id:'C4.'+key,title:name+'：发起版本、培训、跳过和重提',rule:'Q-03',actions:[submit,base],writes:[setup,'办理培训或跳过节点',submitWrite(key,'退回并重提','preserve')],
       procedure:[seed,'分别走培训、允许跳过和退回重提，按主件和每份正常未删明细查发起版本和 ID。新增另取查询为空的 Y 行，不用 N 行旧基线。'],
       expect:'新增 Y 按本行保存版本并支持本行回退，N 不用旧基线恢复；修订各行留发起版本；培训字段仍是版本更新值。',
       facts:{paths:'[{stage,instance,mainUpdate,mainBaseline,rows}]，stage=training/skip/resubmit；rows=[{rowId,flag,currentVersion,currentId,queryVersion,firstVersion,firstId,isUpdate,updateBaseline,restoredFrom}]，空值传 null；baseline 是独立版本更新对照'}
@@ -118,7 +119,7 @@ export const qaRules:DmsRule[]=flows.flatMap(flow=>{
       if (key==='new') precondition(f.paths.some(p=>p.rows.some(r=>r.flag==='Y'&&blank(r.queryVersion))),'缺少新增查询无结果分支');
     }),
     rule({
-      id:'C5.1.'+key,title:name+' QA 退回：仅允许本行恢复一次',rule:'Q-06',actions:[base,'CdeJBste','T59xSe8b'],writes:[setup,'QA 退回','尝试正文操作并恢复一次','重开重提'],
+      id:'C5.1.'+key,title:name+' QA 退回：仅允许本行恢复一次',rule:'Q-06',actions:[base,'CdeJBste','T59xSe8b'],writes:[setup,'QA 退回','尝试正文操作并恢复一次',submitWrite(key,'重开重提','preserve')],
       procedure:[seed,'QA 退回至起草，确认当前与已存均 Y、未更新、同一任务且具备本行发起基线。尝试升版、扩展、撤销、删除，再尝试恢复两次。',
         '复核 firsttaskisupdate 和恢复的版本；覆盖重开、重提、缺任务、缺基线、版本不符、已恢复。'],
       expect:'仅首次符合条件时恢复本行版本，旁行不受影响，重开和不满足条件时不能重复恢复。',
@@ -141,7 +142,7 @@ export const qaRules:DmsRule[]=flows.flatMap(flow=>{
     }),
     rule({
       id:'C5.2.'+key,title:name+'退回后 N 改 Y、Y 改 N 及新行',rule:'Q-07',actions:[submit,'T59xSe8b','CdeJBste'],
-      writes:[setup,'QA 退回','保存反例','更新正文并重提'],
+      writes:[setup,'QA 退回','保存反例',submitWrite(key,'更新正文并重提','preserve')],
       procedure:[seed,'QA 退回后，在实际接收拦截结果的保存入口将已存 N 改为 Y，未更新先保存；核实拦截后更新该行并重提。',
         '分别验证新行、Y 改 N、原行查不到，不把只调用检查当作拦截。'],
       expect:'旧 N 改 Y 未更新要拦截；新行不套用；Y 改 N 不恢复不扩展，找不到原行不越权不崩溃。',

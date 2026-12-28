@@ -12,10 +12,17 @@ export const dmsBindings:Record<string,string[]> = {
   'dms.a4.nativeSource':sourceFields,
   'dms.a4.bothBlank':['a4DraftState',...sides.flatMap(side=>[side+'Id',side+'FileId',side+'VersionId'])],
   'dms.a4.bothRejected':[],
+  'dms.a4.directFirstRejected':[],
+  'dms.a4.directSecondRejected':[],
+  'dms.b6.directRejected':[],
   'dms.a4.onlySecond':[],
   'dms.a4.secondRejected':[]
 };
 export const dmsInputs:Record<string,string[]>={
+  'dms.a4.directFirstRejected':sourceFields,
+  'dms.a4.directSecondRejected':sourceFields,
+  'dms.b6.directRejected':['newFileCode','newDocumentId','changeRevisionDetailId','changeRevisionRecordId',
+    'changeRevisionInstance','newChildYCode','newChildNCode','newChildYId','newChildNId'],
   'dms.b5.unchanged':['b5FileCode','revisionRecordId']
 };
 
@@ -108,10 +115,32 @@ export async function checkDmsAcceptance(rows:Records,name:string,vars:Values):P
     case 'dms.a4.probe': return source(rows,vars,'probe');
     case 'dms.a4.source': return source(rows,vars,'bind');
     case 'dms.a4.nativeSource': return source(rows,vars,'native');
+    case 'dms.a4.directFirstRejected':
+    case 'dms.a4.directSecondRejected':{
+      // Reuse the exact independent, unused source read. It excludes a new
+      // parent of any state, not just a successfully launched workflow.
+      const observed=await source(rows,vars,'bind');
+      for(const field of sourceFields)if(value(vars,field)!==observed[field])
+        throw new Blocked('A4 拦截后来源或行身份变化，禁止重试：'+field);
+      return;
+    }
     case 'dms.a4.bothBlank': return draft(rows,vars,true,false);
     case 'dms.a4.bothRejected': return draft(rows,vars,false,false);
     case 'dms.a4.onlySecond':
     case 'dms.a4.secondRejected': return draft(rows,vars,false,true);
+    case 'dms.b6.directRejected':{
+      await rows.unsubmittedRevision(vars);
+      const records=await rows.formRows(value(vars,'changeRevisionDetailId'));
+      if(records.length!==2||new Set(records.map(r=>value(r,'id'))).size!==2)
+        throw new Blocked('未匹配原修订两条独立来源，不重试');
+      for(const side of ['Y','N']){
+        const row=records.find(r=>r.form_code===value(vars,'newChild'+side+'Code'));
+        if(!row)throw new Blocked('缺少修订来源：'+side);
+        expectFields(row,{copy_ref_id:value(vars,'newChild'+side+'Id'),allow_extend_edit:side,
+          delete_status:'normal',form_type:'pageRecord'},'原修订来源 '+side);
+      }
+      return;
+    }
     default: return checkRevision(rows,name,vars);
   }
 }

@@ -1,4 +1,4 @@
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import type { Batch,CaseResult } from '../engine/model.js';
 import { home } from '../config.js';
@@ -8,7 +8,12 @@ export function brief(b:Batch){
     id:c.id,title:c.title,step:i===b.caseIndex?b.stepIndex:0,durationMs:0,status:'PENDING',message:'尚未执行'});
   const totals=Object.fromEntries(['PASSED','FAILED','BLOCKED','UNVERIFIED','SKIPPED','PENDING']
     .map(k=>[k,results.filter(r=>r.status===k).length]));
+  const seed=b.seedParameters??b.smoke?.seed;
+  const parameterEvidence=[...b.plan.parameterEvidence??[],...seed?.parameterEvidence??[]];
+  const warnings=[...new Set([...b.plan.warnings??[],...seed?.warnings??[]])];
   return {runId:b.id,status:b.status,batch:b.batch,environment:b.config.environment,issueId:b.issueId,
+    draftTests:b.plan.draftTests,omittedDraftChecks:b.plan.omittedDraftChecks,
+    ...(parameterEvidence.length?{parameterEvidence}:{}),...(warnings.length?{warnings}:{}),
     host:b.host,executionMode:b.executionMode,scenario:b.scenario,phase:b.phase,eventSeq:b.eventSeq,metrics:b.metrics,evidence:b.evidence,
     current:b.plan.cases[b.caseIndex]?.id,step:b.stepIndex+1,total:results.length,
     updated:b.updatedAt,totals,passed:b.status==='FINISHED'&&totals.PASSED===results.length,
@@ -37,8 +42,12 @@ export function report(b:Batch) {
   const records=Object.fromEntries(Object.entries(b.vars).filter(([k])=>
     !Object.hasOwn(b.config.vars,k)&&/(?:id|instance|code|version)$/i.test(k)));
   const json=path.join(dir,'report.json'),html=path.join(dir,'index.html');
+  const choices=b.choices?.map(row=>{
+    const end=row.picture.replace(/\.png$/i,'')+'-end.png';
+    return {...row,endPicture:existsSync(path.join(dir,end))?end:undefined};
+  });
   writeFileSync(json,JSON.stringify({...data,results:details,records,planId:b.plan.id,
-    published:b.publication,events:b.events,processedTasks:b.tasks,task:b.task,rejections:b.rejections,choices:b.choices,
+    published:b.publication,events:b.events,processedTasks:b.tasks,task:b.task,rejections:b.rejections,choices,
     receipts:b.receipts,switchStates:b.switchStates},null,2));
   const diagnostic=(ref:Batch['diagnostic'])=>ref?'<p>'+esc(ref.summary)+' · '+
     (ref.path?'<a href="'+esc(path.relative(dir,ref.path).split(path.sep).join('/'))+'">查看诊断</a>':'诊断目录不可用')+'</p>':'';
@@ -60,16 +69,24 @@ export function report(b:Batch) {
   .BLOCKED,.UNVERIFIED{color:#995203}a{color:#1559a6}p:empty{display:none}summary{cursor:pointer}
   section{padding:16px 0;font-weight:600}details{font-size:14px;overflow-wrap:anywhere}</style>
   <body><small>CPMTEST　/　${esc(data.environment)}　/　${esc(data.batch)}</small>
-  <h1>${esc(b.plan.suite)} · ${data.passed?'全部通过':esc(data.status)}</h1>
+  <h1>${esc(b.plan.suite)} · ${data.passed?'本次范围通过':esc(data.status)}</h1>
+  ${data.omittedDraftChecks?.length?'<details open><summary>未要求草稿专项，以下断言未执行</summary>'+
+    data.omittedDraftChecks.map(item=>'<div>'+esc(item)+'</div>').join('')+'</details>':''}
   <p>${b.issueId?'问题 '+esc(b.issueId)+' · ':''}${esc(b.message??'')}　<a href="report.json">查看明细 JSON</a></p>
   <section>通过 ${data.totals.PASSED}　失败 ${data.totals.FAILED}　阻塞 ${data.totals.BLOCKED}　未验证 ${data.totals.UNVERIFIED}　跳过 ${data.totals.SKIPPED}　待执行 ${data.totals.PENDING}</section>
   ${b.lane?'<p>泳道 '+esc(b.lane)+'</p>':''}
   ${data.diagnostic&&!details.some(r=>r.diagnostic?.path===data.diagnostic?.path)?diagnostic(data.diagnostic):''}
   ${preconditions}
+  ${data.parameterEvidence?.length?`<details open><summary>本机构测试参数</summary>
+    ${data.parameterEvidence.map(p=>'<div>'+esc(p.name+'：'+p.label+'（原码 '+p.code+
+      (p.value===p.code?'':'，ID '+p.value)+'） · '+p.reason)+'</div>').join('')}</details>`:''}
+  ${data.warnings?.length?`<details open><summary>执行提示</summary>
+    ${data.warnings.map(w=>'<div>'+esc(w)+'</div>').join('')}</details>`:''}
   <details><summary>性能统计</summary>${Object.entries(b.metrics??{}).map(([name,ms])=>'<div>'+esc(name)+' · '+ms+' ms</div>').join('')}</details>
   <details><summary>核库结果</summary>${(b.evidence??[]).map(e=>'<div>'+esc(e.check)+' · '+(e.passed?'通过':'待核')+' · '+esc(JSON.stringify(e.values))+'</div>').join('')}</details>
-  ${(b.choices??[]).map(r=>'<p>'+esc(r.caseId+' · '+r.component+' · '+r.values.map(v=>v.value+' '+v.label).join('，'))+
-    ' <a href="'+esc(r.picture)+'">查看选项截图</a></p>').join('')}
+  ${(choices??[]).map(r=>'<p>'+esc(r.caseId+' · '+r.component+' · '+r.values.map(v=>v.value+' '+v.label+(v.disabled?'（禁用）':'')).join('，'))+
+    ' <a href="'+esc(r.picture)+'">查看选项截图</a>'+
+    (r.endPicture?' · <a href="'+esc(r.endPicture)+'">查看尾项截图</a>':'')+'</p>').join('')}
   ${(b.rejections??[]).map(r=>'<p>'+esc(r.caseId+' · '+r.check+' · '+r.message)+' '+
     (r.picture?'<a href="'+esc(r.picture)+'">查看拦截截图</a>':'未取到截图')+'</p>').join('')}
   ${rows}</body></html>`);

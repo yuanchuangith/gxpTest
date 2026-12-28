@@ -13,11 +13,11 @@ const map = z.object({
   checks:z.array(key)
 }).strict();
 
-function load(folder:'cases'|'modules', p:Scenario) {
+function load(folder:'cases'|'modules', p:Pick<Scenario,'scenario'>) {
   const name=p.scenario==='dms.reissue' ? 'dms/reissue' : 'rms/record-apply';
   return JSON.parse(readFileSync(new URL('../../'+folder+'/'+name+'.json',import.meta.url),'utf8'));
 }
-export function sampleMap(p:Scenario) {
+export function sampleMap(p:Pick<Scenario,'scenario'>) {
   const def=map.parse(load('modules',p));
   if(def.scenario!==p.scenario)throw new Blocked('业务地图与样板不符');
   return def;

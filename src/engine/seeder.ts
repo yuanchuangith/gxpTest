@@ -1,4 +1,4 @@
-import { accountKey, allowsSelfReview, checkedError, filterAllowedAccounts, type Settings } from '../config.js';
+import { accountKey, canSelfReview, checkedError, type Settings } from '../config.js';
 import { executionAborted, HangTimeout } from '../storage/diagnostics.js';
 import type { BrowserDriver } from '../browser/index.js';
 import { ensureSession } from '../browser/login.js';
@@ -12,23 +12,43 @@ import { assign, type Batch, type Identity, type Vars } from './model.js';
 import { createBatch } from './batch.js';
 import { prepareSeed } from './planner.js';
 import { runBatch } from './runner.js';
+import { changeControls } from '../browser/change.js';
+import { hasChangeLaunch } from './change-launch.js';
+import { seedKey, seedPath, seedScopeSchema, type EditBinding, type SeedChain, type SeedGoal, type SeedScope } from './seed-contract.js';
+import { chainRequirements } from './seed-recipes.js';
+import { ensureSeedChain } from './seed-chain.js';
+import { seedPool } from './seed-runtime.js';
+import { calibrateWorkflow } from '../workflow/calibration.js';
+import { discoverParameters, type ParameterEvidence } from '../workflow/parameters.js';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 export type SeedTarget={
   module:string;targetNodeId:string;autoSeed:boolean;
   upstream:{nodeId:string;adminRequired:boolean;cases:string[]}[];
+  chain?:SeedChain;
 };
 export type SeedSummary={
+  edit?:EditBinding;
+  /** This branch's committed reservation, including unstarted downstream
+   * creations. A resumed journal retains its original claim. */
+  reservedCreates?:number;
+  journalId?:string;
   targetNodeId:string;status:'CHECKING'|'READY'|'BLOCKED';
   reused:string[];created:string[];auditCount:number;exports:string[];
+  approvals?:{agreed:number;returned:number;pending?:string};
+  progress?:{stage:string;index:number;total:number};
   timings:{probeMs:number;seedMs:number;verifyMs:number};
   evidence:{nodeId:string;rows:number;stage:'probe'|'verify'}[];
-  batches:{nodeId:string;batch:string;caseId:string;recordId?:string}[];
-  blocked?:{nodeId:string;reason:string;screenshot?:string};
+  parameterEvidence?:ParameterEvidence[];
+  warnings?:string[];
+  batches:{nodeId:string;batch:string;caseId:string;recordId?:string;creates?:number}[];
+  blocked?:{nodeId:string;reason:string;screenshot?:string;sharedMiss?:boolean};
 };
 export interface SeedContext {
   prefix?:string;
+  restartJournal?:string;
+  matrixEdit?:EditBinding;
   probe?:Parameters<BusinessMapEngine['resolvePrerequisites']>[1]['probe'];
   target:SeedTarget; maps:BusinessMapEngine; driver:BrowserDriver; look:LookClient; store:Store;
   config:Settings; host:Host; role:string; session:Identity; runId:string; dir:string;
@@ -46,15 +66,32 @@ export function seedPreview(targets:SeedTarget[]){
 /** Show conditional gaps without blocking the faster reuse path. Compile
  * each distinct recipe once, even when many branches share the same input. */
 export async function seedRequirements(config:Settings,host:Host,targets:SeedTarget[]){
-  const distinct=new Map(targets.filter(t=>t.autoSeed).flatMap(t=>t.upstream.map(n=>[n.nodeId,n] as const)));
-  const recipes=[];
+  const distinct=new Map(targets.filter(t=>t.autoSeed&&!t.chain).flatMap(t=>t.upstream.map(n=>[n.nodeId,n] as const)));
+  const recipes=await chainRequirements(config,host,targets.flatMap(t=>t.autoSeed&&t.chain?[t.chain]:[]));
   for(const {nodeId,cases} of distinct.values()){
     for(const caseId of cases){
-      const {roles,writes,gaps}=await prepareSeed(config,host,nodeId,caseId);
-      recipes.push({nodeId,caseId,roles,writes,gaps});
+      const {roles,writes,gaps,warnings}=await prepareSeed(config,host,nodeId,caseId);
+      recipes.push({nodeId,caseId,roles,writes,gaps,...(warnings?.length?{warnings}:{})});
     }
   }
   return recipes;
+}
+
+/** The stage graph is fixed in the plugin and cannot be extended by a
+ * checklist, a learned menu or an imported business-map action. */
+export function chainTarget(branchId:string,goal:SeedGoal,scope:SeedScope):SeedTarget{
+  const grant=seedScopeSchema.parse(scope);
+  const path=seedPath(goal);
+  const targetNodeId={
+    S01:'dms.doc_change_new',S02:'dms.doc_new',S03:'dms.doc_new',S04:'dms.doc_new',
+    S05:'dms.doc_revision',S06:'dms.doc_revision',
+    S07:goal.variant==='combo'?'rms.combination_record':'rms.record_template',
+    S08:'rms.record_apply',S09:'rms.record_approval'
+  }[goal.stage];
+  return {module:targetNodeId.split('.')[0],targetNodeId,autoSeed:true,
+    chain:{branchId,scope:grant,goal:{...goal}},
+    upstream:path.map(s=>({nodeId:seedKey(s),adminRequired:false,
+      cases:grant.stages.includes(s.stage)&&(s.stage!=='S07'||s.variant==='combo')?[seedKey(s)]:[]}))};
 }
 
 export function seedTarget(maps:BusinessMapEngine,module:string,targetNodeId:string,autoSeed:boolean):SeedTarget{
@@ -75,21 +112,20 @@ export function seedTarget(maps:BusinessMapEngine,module:string,targetNodeId:str
 }
 
 type Attempt={batch:string;pending?:Batch['pending'];values?:Vars;auditCount:number};
-function seedPool(config:Settings){
-  const policy=config.automation;
-  return filterAllowedAccounts(policy,policy?.allowedAccounts?.length?policy.allowedAccounts:['yuan1','yuan2'])
-    .map(accountKey).filter(id=>id!=='yuan'&&id!=='@login');
-}
-
-async function calibratedBatch(ctx:SeedContext,seed:SeedCase,values:Vars){
-  const {driver,config,host,look,role,session,target}=ctx;
+async function calibratedBatch(ctx:SeedContext,seed:SeedCase,values:Vars,summary:SeedSummary){
+  const {driver,host,look,role,session,target}=ctx;
+  const config=structuredClone(ctx.config);
   const seedAccounts=seedPool(config);
   const node=target.upstream.find(n=>n.nodeId===seed.nodeId);
   const step=seed.steps[0];
   if(!target.autoSeed||!config.isolated||!node||node.adminRequired||seed.steps.length!==1||
     step.action!=='runCase'||!node.cases.includes(step.caseId))
     throw new Blocked('当前计划没有可执行的已标定造数路径');
+  calibrateWorkflow(config);
   const plan=await prepareSeed(config,host,node.nodeId,step.caseId);
+  plan.gaps=await discoverParameters(config,plan.gaps,look,plan,hasChangeLaunch(plan));
+  if(plan.parameterEvidence?.length)summary.parameterEvidence=plan.parameterEvidence;
+  if(plan.warnings?.length)summary.warnings=plan.warnings;
   if(plan.gaps.length)throw new Blocked(plan.gaps.join('；'));
   const sessions:Record<string,Identity>={};
   for(const name of plan.roles){
@@ -112,9 +148,11 @@ async function calibratedBatch(ctx:SeedContext,seed:SeedCase,values:Vars){
   }
   const maker=sessions[seed.role]?.identity;
   if(!maker||seed.role!==plan.cases[0].role)throw new Blocked('造数发起角色不符');
-  const sameReviewer=Object.values(config.workflow.change.nodes)
-    .some(n=>n.roles.some(r=>accountKey(sessions[r].identity)===accountKey(maker)));
-  if(sameReviewer&&!allowsSelfReview(config.automation,maker))throw new Blocked('变更审批节点未授权当前账号自审');
+  for(const [node,stage] of Object.entries(config.workflow.change.nodes)){
+    if(!stage.roles.some(r=>sessions[r]&&(accountKey(sessions[r].identity)!==accountKey(maker)||
+        canSelfReview(config,r,maker,'change',node,sessions[r].orgId))))
+      throw new Blocked('变更审批节点未授权当前账号自审：'+node);
+  }
   const child=createBatch(plan,config,sessions,[],{id:ctx.runId,branchId:seed.id},undefined,ctx.prefix);
   assign(child.vars,'loginAccount',maker);
   for(const [key,value] of Object.entries(values))assign(child.vars,key,value);
@@ -127,6 +165,7 @@ export async function ensurePrerequisites(ctx:SeedContext):Promise<{
   summary:SeedSummary;values:Vars;checks:PrerequisiteCheckResult[];
 }>{
   const {target,maps,driver,look,config,store,runId,dir,session}=ctx;
+  if(target.chain)return ensureSeedChain(ctx);
   const seedAccounts=seedPool(config);
   const {module,targetNodeId,autoSeed}=target;
   const scope={orgId:config.look.orgId,loginAccount:session.identity};
@@ -198,14 +237,16 @@ export async function ensurePrerequisites(ctx:SeedContext):Promise<{
       if(!check?.table||check.mode!=='records'||!check.includeOrgScope||!id)
         throw new Blocked('造数缺少机构范围和业务主键核对');
       const begin=Date.now();
-      const child=await calibratedBatch(ctx,seed,values);
+      const child=await calibratedBatch(ctx,seed,values,summary);
       const audits=auditRoles(child.sessions,config.automation);
       const parentCount=summary.auditCount;
       for(const audit of audits.values()){
         audit.dualSignAccounts=audit.dualSignAccounts?.filter(a=>seedAccounts.includes(accountKey(a)));
+        audit.running=()=>ctx.running()&&child.status==='RUNNING';
         audit.onConfirmed=slots=>{summary.auditCount+=slots;save()};
       }
-      const executor=driver.forTask(config.browser.components,audits);
+      const controls=hasChangeLaunch(child.plan)?changeControls(child.config.browser.components):config.browser.components;
+      const executor=driver.forTask(controls,audits);
       const subdir=path.join(dir,seed.id);
       const save=(verified?:Vars)=>{
         if(executionAborted())return;

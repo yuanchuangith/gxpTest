@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { submitWrite } from './contract.js';
 import { blank, check, count, equal, file, one, precondition, raw, revisionActions, rule, source, text, unique, type DmsRule } from './dms-proof.js';
 
 const history=['4Em8Fp72','LKVjb5h6','T1cXKWb3'];
@@ -84,7 +85,7 @@ export const historyRules:DmsRule[]=[
     id:'D3.2.refresh',title:'独立历史 N→Y 修订：生效前后新申请',rule:'H-05',actions:[...history,...revisionActions,'RdnrbHhJ','M7eIkGdT'],
     procedure:['另建本批手工历史受控记录，生效后从 RMS 首次申请，记录 N 正文；不修改 842344、844613 原单或共享组合。',
       '用正常修订流程改 Y 并更新本行。待生效和生效后分别新建申请；逐一核对版本和独立副本，再查旧申请。事件按实际记录，不据此推测。'],
-    writes:['准备手工历史样本并办结','提交测试记录使用申请','修订本批文件并办结允许的节点'],
+    writes:['准备手工历史样本并办结',submitWrite('recordApply','提交测试记录使用申请','fill'),submitWrite('revision','修订本批文件并办结允许的节点','preserve')],
     expect:'首次和待生效申请沿用旧 N，生效后新申请才取新 Y 的独立副本，旧申请不变。',
     facts:{old:'旧'+record,next:'新'+record,first:'初次'+application,pending:'待生效时'+application,
       after:'生效后'+application,rechecked:'旧申请复核同结构',copiedVersion:'副本请求来源内容版本 ID',event:'实际生效事件 ID，未发现填 null'}

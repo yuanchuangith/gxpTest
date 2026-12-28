@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountPolicyBlocked, loadConfig, root } from '../src/config.js';
-import { saveAccount, registrationRoles, removeAccount, resolveRoleCredential, resolveLaneCredential, credentialsSummary, hasRoleCredential, roleCredentialStatus } from '../src/credentials.js';
+import { saveAccount, registrationRoles, removeAccount, resolveRoleCredential, resolveLaneCredential, credentialsSummary, credentialReadiness, hasRoleCredential, roleCredentialStatus } from '../src/credentials.js';
 import { Store } from '../src/storage/index.js';
 import { IssueLog, issueCommand } from '../src/storage/issues.js';
 import type { Batch } from '../src/engine/model.js';
@@ -82,6 +82,56 @@ it('批量写入前校验互斥选项、完整角色组、策略和输入用户�
   expect(existsSync(file)).toBe(false);
 });
 
+it('七个角色未就绪时区分缺登记、站点不符、凭据缺失和读取错误，只报告固定原因',()=>{
+  const {config,file,reviewers}=multiRole();
+  const secret=randomUUID();
+  saveAccount(config,'drafter','yuan1',secret);
+  const initial=credentialReadiness(config);
+  expect(Object.keys(initial.credentialIssues)).toEqual(reviewers);
+  expect(initial.credentialIssues.qaReviewer.code).toBe('NOT_REGISTERED');
+  expect(initial.roles.drafter).toEqual({identity:'yuan1',hasCredential:true,policyBlocked:false});
+  saveAccount(config,{identity:'yuan2'},'yuan2',secret);
+  writeFileSync(file,'\uFEFF'+readFileSync(file,'utf8'));
+  expect(credentialReadiness(config).credentialIssues).toEqual({});
+  const key=(name:string)=>[...vault.keys()].find(key=>key.endsWith('|'+name))!;
+  config.browser.roles.departmentReviewer.account='previous';
+  vault.delete(key('approver'));
+  vault.set(key('qaReviewer'),secret);
+  vault.set(key('qaConfirm'),JSON.stringify({username:'yuan1',password:secret}));
+  vault.set(key('relatedReviewer'),JSON.stringify({username:'yuan',password:secret}));
+  const get=vault.get.bind(vault);
+  vi.spyOn(vault,'get').mockImplementation(k=>{
+    if(k.endsWith('|trainingReviewer'))throw new Error(secret);
+    return get(k);
+  });
+  const status=credentialReadiness(config);
+  expect(status.credentialIssues).toMatchObject({
+    departmentReviewer:{code:'BINDING_CHANGED'},
+    approver:{code:'VAULT_MISSING'},
+    qaReviewer:{code:'VAULT_INVALID'},
+    qaConfirm:{code:'IDENTITY_MISMATCH'},
+    relatedReviewer:{code:'POLICY_BLOCKED'},
+    trainingReviewer:{code:'VAULT_UNAVAILABLE'}
+  });
+  expect(status.roles.trainingReviewer.policyBlocked).toBe(false);
+  expect(status.roles.qaConfirm.policyBlocked).toBe(true);
+  expect(JSON.stringify(status).includes(secret)).toBe(false);
+  writeFileSync(file,secret);
+  expect(credentialReadiness(config).credentialIssues.qaReviewer.code).toBe('INDEX_INVALID');
+});
+
+it('系统凭据写入没有抛错但读回不符时撤销整组，不能报告登记成功',()=>{
+  const {config,file}=multiRole();
+  saveAccount(config,'drafter','yuan1',randomUUID());
+  const previous=readFileSync(file,'utf8');
+  const set=vault.set.bind(vault);
+  vi.spyOn(vault,'set').mockImplementationOnce(set).mockImplementationOnce(()=>vault);
+  expect(()=>saveAccount(config,{identity:'yuan2'},'yuan2',randomUUID())).toThrow('读回');
+  expect(vault.size).toBe(1);
+  expect(readFileSync(file,'utf8')===previous).toBe(true);
+  expect(credentialReadiness(config).roles.drafter.hasCredential).toBe(true);
+});
+
 it('允许名单内的账号仍须匹配指定角色：登记、自检和读取采用同一规则',()=>{
   const {config,file}=multiRole();
   const secret=randomUUID();
@@ -125,13 +175,60 @@ it('未单独登记的逻辑角色可复用同一明确身份，原 vault 的站
   expect(read).toThrow(AccountPolicyBlocked);
 });
 
-it('泳道账号按原身份绑定读取；仅存在于并行配置的账号能独立登记、更新和清理',()=>{
+function fourAccounts(){
   const {config,file}=multiRole();
   config.automation!.allowedAccounts=['yuan1','yuan2','yuan3','yuan4'];
   config.automation!.parallel={maxConcurrency:2,lanes:[
     {id:'W1',prefix:'W1-',drafter:'yuan1',reviewer:'yuan2',dualSignAccounts:['yuan1','yuan2']},
     {id:'W2',prefix:'W2-',drafter:'yuan3',reviewer:'yuan4',dualSignAccounts:['yuan3','yuan4']}
   ]};
+  return {config,file};
+}
+
+it('多账号同一次登记各自的绑定，状态含泳道专用账号且不改变八个角色',()=>{
+  const {config,file}=fourAccounts();
+  const secret=randomUUID(),primary=randomUUID();
+  saveAccount(config,'drafter','yuan1',primary);
+  const first=credentialReadiness(config);
+  expect(first.accounts.yuan3).toMatchObject({hasCredential:false,issue:{code:'NOT_REGISTERED'}});
+  expect(Object.keys(first.accounts)).toEqual(['yuan1','yuan2','yuan3','yuan4']);
+  expect(saveAccount(config,{identities:' YUAN3 ,yuan4'},undefined,secret))
+    .toEqual(['lane.W2.drafter','lane.W2.reviewer']);
+  const next=credentialReadiness(config);
+  expect(next.roles).toEqual(first.roles);
+  expect(next.credentialIssues).toEqual(first.credentialIssues);
+  expect(next.accounts.yuan3).toEqual({identity:'yuan3',roles:['lane.W2.drafter'],hasCredential:true,policyBlocked:false});
+  expect(next.accounts.yuan4).toMatchObject({hasCredential:true,policyBlocked:false});
+  for(const id of ['yuan3','yuan4']){
+    const credential=resolveLaneCredential('drafter',id,config,file);
+    expect(credential?.username===id&&credential.password===secret).toBe(true);
+  }
+  expect(resolveLaneCredential('drafter','yuan1',config,file)?.password===primary).toBe(true);
+  const index=readFileSync(file,'utf8');
+  expect(index.includes(secret)||JSON.stringify(next).includes(secret)||/yuan[1-4]/i.test(index)).toBe(false);
+  expect(removeAccount(config,{identity:'yuan4'})).toEqual(['lane.W2.reviewer']);
+  expect(credentialReadiness(config).accounts.yuan3.hasCredential).toBe(true);
+});
+
+it('多账号先整组校验，第二项读回失败时还原第一项的旧凭据与索引',()=>{
+  const {config,file}=fourAccounts();
+  for(const identities of ['yuan3','yuan3,YUAN3','yuan3,@login','yuan3,','yuan3,Yuan','yuan3,yuan5'])
+    expect(()=>registrationRoles(config,{identities})).toThrow();
+  expect(()=>registrationRoles(config,{identities:'yuan3,yuan4',role:'drafter'})).toThrow();
+  expect(existsSync(file)).toBe(false);
+  const old=randomUUID();
+  saveAccount(config,{identity:'yuan3'},'yuan3',old);
+  const previous=readFileSync(file,'utf8');
+  const set=vault.set.bind(vault);
+  vi.spyOn(vault,'set').mockImplementationOnce(set).mockImplementationOnce(()=>vault);
+  expect(()=>saveAccount(config,{identities:'yuan3,yuan4'},undefined,randomUUID())).toThrow('读回');
+  expect(vault.size).toBe(1);
+  expect(resolveLaneCredential('drafter','yuan3',config,file)?.password===old).toBe(true);
+  expect(readFileSync(file,'utf8')===previous).toBe(true);
+});
+
+it('泳道账号按原身份绑定读取；仅存在于并行配置的账号能独立登记、更新和清理',()=>{
+  const {config,file}=fourAccounts();
   const primary=randomUUID(),secondary=randomUUID(),third=randomUUID(),next=randomUUID();
   saveAccount(config,'drafter','yuan1',primary);
   saveAccount(config,'qaReviewer','yuan2',secondary);

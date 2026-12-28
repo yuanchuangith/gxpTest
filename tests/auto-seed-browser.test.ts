@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Settings } from '../src/config.js';
@@ -32,7 +33,7 @@ function signature(approve:boolean){
   const modal=`<div class="ant-modal"><div class="ant-modal-title">电子签名</div>
     ${slot(true)}${approve?slot(false):''}<button onclick="send()">确定</button></div>`;
   return `${show('notify','测试组')}${click(approve?'agree':'submitChange','sign()')}
-    ${show(approve?'approved':'submittedInstance')}<div id="panel"></div>
+    ${show(approve?'approved':'launched')}<div id="panel"></div>
     <script>
       function sign(){ panel.innerHTML=${JSON.stringify(modal)} }
       document.addEventListener('keydown',e=>{
@@ -42,13 +43,12 @@ function signature(approve:boolean){
       async function send(){
         const accounts=[...panel.querySelectorAll('.account')].map(input=>input.value);
         const typed=[...panel.querySelectorAll('.gxpPassword')].map(input=>input.value==='1' && input.dataset.keys==='1');
-        const detail=${approve?'{}':`{name:changeFileName.value,code:changeFileCode.value,children:changeFormList.textContent,
-          type:changeType.value,isForm:changeIsForm.value}`};
+        const detail=${approve?'{}':`{title:changeTitle.value,code:changeFileCode.value}`};
         const response=await fetch('${approve?'/approve':'/submit'}',{
           method:'POST',body:JSON.stringify({accounts,typed,...detail})
         });
         if(!response.ok)return;
-        ${approve?'approved':'submittedInstance'}.innerText=await response.text();
+        ${approve?'approved':'launched'}.innerText=await response.text();
         panel.replaceChildren();
       }
     </script>`;
@@ -66,9 +66,20 @@ function changePage(){
         ${select('changeChildType','pageRecord')}${select('changeChildLevel','A')}
         ${click('saveChangeChild','changeFormList.innerText+=changeChildName.value;child.hidden=true')}
       </div>
-      ${show('changeFormList')}${click('saveChangeDetail','changeDetailList.innerText=changeFileName.value;detail.hidden=true')}
+      ${show('changeFormList')}${click('saveChangeDetail','saveDetail()')}
     </div>
-    ${show('changeDetailList')}${click('saveChange',"changeRecordId.innerText='REC1'")}${show('changeRecordId')}
+    ${show('changeDetailList')}
+    <script>
+      async function saveDetail(){
+        const response=await fetch('/save-detail',{method:'POST',body:JSON.stringify({
+          name:changeFileName.value,code:changeFileCode.value,children:changeFormList.textContent,
+          type:changeType.value,isForm:changeIsForm.value
+        })});
+        if(!response.ok)return;
+        changeDetailList.innerText=await response.text();
+        detail.hidden=true;
+      }
+    </script>
     ${signature(false)}</main>`;
 }
 
@@ -88,11 +99,11 @@ function configure(dir:string,baseUrl:string,parallel=false){
     pages:{wenjianbiangengliucheng:'/change',taskMonitor:'/monitor',todo:'/todo',newdocument:'/new'},
     components:{
       activeTasks:{taskColumns:columns},completedTasks:{taskColumns:{...columns,result:'.result'}},
-      submitChange:{auditActivity:'发起',readySelector:'#submittedInstance:not(:empty)'},
+      submitChange:{auditActivity:'发起',readySelector:'#launched:not(:empty)'},
       agree:{auditActivity:'同意',readySelector:'#approved:not(:empty)'},
       addChangeDetail:{readySelector:'#detail'},addChangeChild:{readySelector:'#child'},
       saveChangeChild:{readySelector:'#changeFormList:not(:empty)'},saveChangeDetail:{readySelector:'#changeDetailList:not(:empty)'},
-      saveChange:{readySelector:'#changeRecordId:not(:empty)'},changeStrategy:{options:{manual:'手动'}},
+      changeStrategy:{options:{manual:'手动'}},
       changeFileType:{options:{controlled:'受控'}},changeChildLevel:{options:{A:'A'}},
       changeApprovalResult:{options:{ok:'同意',no:'退回'}}
     }});
@@ -123,6 +134,8 @@ function configure(dir:string,baseUrl:string,parallel=false){
 
 const detail='gxp_dms_document_change_detailed',change='gxp_dms_flow_document_change';
 const org='gxp_dms_sys_record_type_level_config',action='/api/Execute/UnhVyDLx';
+const launchTrace=['detail:1','/change','/save-detail','look:D1','/submit','look:TK01',
+  'T01:inprocess','/approve','T01:completed','detail:2'];
 type Row=Record<string,string|number>;
 type Filter={field:string;operator:string;value:unknown};
 
@@ -139,8 +152,23 @@ async function fixture(failure?:Failure,parallel=false){
   const rendezvous=Promise.withResolvers<void>();
   const attempts:Array<{accounts:string[];typed:boolean[]}>=[];
   const base={orgId:'O',isDeleted:0};
+  // The detail has a parent reference, but the parent and task must not
+  // exist before the signed click. Look and the HTTP fixture share one DB.
+  const db=new DatabaseSync(':memory:');
+  dispose.push(()=>db.close());
+  db.exec(`
+    CREATE TABLE org_user(user_id,user_account);
+    INSERT INTO org_user VALUES ('U','yuan1'),('Q','yuan2');
+    CREATE TABLE gxp_dms_document_change_detailed(id,ref_id,orgId,creatorId,isDeleted,file_name,file_code,
+      doc_id,doc_change_status,pre_review_type,is_form);
+    CREATE TABLE gxp_dms_flow_document_change(id,orgId,creatorId,isDeleted,incident,flow_status,change_reason);
+    CREATE TABLE act_hi_procinst(BUSINESS_KEY_,PROC_INST_ID_,STATE_);
+    CREATE TABLE act_ru_task(ID_,PROC_INST_ID_,ASSIGNEE_);
+  `);
   const tables:Record<string,Row[]>={
-    [org]:failure==='admin'?[]:[{...base,id:'LEVEL',orgName:'演示'}],[change]:[],[detail]:[]
+    [org]:failure==='admin'?[]:[{...base,id:'LEVEL',orgName:'演示'}],
+    get [change](){return db.prepare('SELECT * FROM gxp_dms_flow_document_change').all() as Row[]},
+    get [detail](){return db.prepare('SELECT * FROM gxp_dms_document_change_detailed').all() as Row[]}
   };
   const server=createServer(async(req,res)=>{
     const name=req.headers.cookie?.match(/test=(yuan[12])\b/)?.[1]??'yuan1';
@@ -151,26 +179,36 @@ async function fixture(failure?:Failure,parallel=false){
       trace.push(path);
       let body='';
       for await(const chunk of req)body+=chunk;
-      const {accounts,typed,name,code,children,type,isForm}=JSON.parse(body);
+      const {accounts,typed,name:fileName,code,children,type,isForm,title}=JSON.parse(body);
+      if(path==='/save-detail'){
+        if(name!=='yuan1'||tables[detail].length||tables[change].length||
+          !children.includes('子记录Y')||!children.includes('子记录N'))return res.writeHead(409).end();
+        db.prepare(`INSERT INTO gxp_dms_document_change_detailed
+          VALUES ('D1','REC1','O','U',0,?,?,'','pendingReview',?,?)`).run(fileName,code,type,isForm);
+        return res.end(fileName);
+      }
       attempts.push({accounts,typed});
       const approve=path==='/approve';
       const expected=approve?['yuan1','yuan2']:['yuan1'];
       if(accounts.join()!==expected.join()||typed.length!==expected.length||!typed.every(Boolean)||
         done||approve!==!!tables[change].length)return res.writeHead(409).end();
       if(!approve){
-        if(path!=='/submit'||!children.includes('子记录Y')||!children.includes('子记录N'))return res.writeHead(400).end();
-        tables[change].push({...base,id:'REC1',incident:'INST1',flow_status:'inprocess'});
-        tables[detail].push({...base,id:'D1',ref_id:'REC1',file_name:name,file_code:code,doc_id:'',
-          doc_change_status:'pendingReview',pre_review_type:type,is_form:isForm});
-        return res.end('INST1');
+        if(path!=='/submit'||name!=='yuan1'||tables[detail][0]?.file_code!==code)return res.writeHead(400).end();
+        db.prepare(`INSERT INTO gxp_dms_flow_document_change VALUES ('REC1','O','U',0,'INST1','inprocess',?)`).run(title);
+        db.exec(`INSERT INTO act_hi_procinst VALUES ('REC1','INST1','ACTIVE');
+          INSERT INTO act_ru_task VALUES ('TK01','INST1','U')`);
+        return res.end('已发起');
       }
-      tables[change][0].flow_status='completed';
-      const row=tables[detail][0];
-      row.doc_change_status='pendingExecution';
+      db.exec(`UPDATE gxp_dms_flow_document_change SET flow_status='completed' WHERE id='REC1';
+        UPDATE gxp_dms_document_change_detailed SET doc_change_status='pendingExecution' WHERE id='D1';
+        UPDATE act_hi_procinst SET STATE_='COMPLETED' WHERE PROC_INST_ID_='INST1';
+        DELETE FROM act_ru_task WHERE ID_='TK01'`);
       if(failure==='wrongDetail'){
         // A concurrent batch has a matching row; our own row fails the final business filter.
-        tables[detail].push({...row,id:'D2',ref_id:'REC2',file_code:'OTHER'});
-        row.is_form='N';
+        db.exec(`INSERT INTO gxp_dms_document_change_detailed
+          SELECT 'D2','REC2',orgId,creatorId,isDeleted,file_name,'OTHER',doc_id,doc_change_status,pre_review_type,is_form
+          FROM gxp_dms_document_change_detailed WHERE id='D1';
+          UPDATE gxp_dms_document_change_detailed SET is_form='N' WHERE id='D1'`);
       }
       return res.end('TK01');
     }
@@ -242,7 +280,21 @@ async function fixture(failure?:Failure,parallel=false){
   }};
   const {LookClient}=await import('../src/integrations/index.js');
   const look=new LookClient(cfg.look);
-  Object.assign(look,{reader:{...reader,isConnected:()=>true,readRaw:async()=>({}),close:async()=>{}}});
+  const readRaw=async(tool:string,args:{sql:string;params:Record<string,string>})=>{
+    expect(tool).toBe('readonly_sql');
+    expect(args.sql).toMatch(/^SELECT /);
+    expect(args.params).toMatchObject({account:'yuan1',orgId:'O',kind:'fileAddition'});
+    const rows=db.prepare(args.sql.replace(/%\((\w+)\)s/g,':$1')).all(args.params);
+    if(rows.length){
+      const launched=!!args.params.locked;
+      expect(rows).toMatchObject([{detail_id:'D1',record_id:'REC1',instance_id:launched?'INST1':null,
+        task_id:launched?'TK01':null,assignee:launched?'yuan1':null}]);
+      const event=launched?'look:TK01':'look:D1';
+      if(!trace.includes(event))trace.push(event);
+    }
+    return {truncated:false,rows,row_count:rows.length};
+  };
+  Object.assign(look,{reader:{...reader,isConnected:()=>true,readRaw,close:async()=>{}}});
   // Each task probes through a fork, not the daemon's connection owner.
   const probe=vi.spyOn(LookClient.prototype,'probeDataCheck');
   const {Service}=await import('../src/daemon/service.js');
@@ -286,7 +338,7 @@ it('缺变更明细时走 T01 真单签和双签，按本批明细复核后才�
   expect(detailProbes).toHaveLength(2);
   expect(auditCounts).toEqual([1,3]);
   expect(attempts).toEqual([{accounts:['yuan1'],typed:[true]},{accounts:['yuan1','yuan2'],typed:[true,true]}]);
-  expect(trace).toEqual(['detail:1','/change','/submit','T01:inprocess','/approve','T01:completed','detail:2',action,'detail:3']);
+  expect(trace).toEqual([...launchTrace,action,'detail:3']);
   expect(queries[1]).toEqual(expect.arrayContaining([
     {field:'id',operator:'eq',value:'D1'},{field:'orgId',operator:'eq',value:'O'}]));
   expect(submittedCode).toMatch(/^.+-M$/);
@@ -303,7 +355,7 @@ it('审批后本批明细不合格时，不借另一批的行通过核库，不�
   const {result,queries,trace}=await run('wrongDetail');
   expect(result).toMatchObject({passed:false,smoke:{seed:{status:'BLOCKED',blocked:{nodeId:'dms.doc_change_new'}}}});
   expect(queries[1],result.message).toContainEqual({field:'id',operator:'eq',value:'D1'});
-  expect(trace).toEqual(['detail:1','/change','/submit','T01:inprocess','/approve','T01:completed','detail:2']);
+  expect(trace).toEqual(launchTrace);
 },120000);
 
 function drawingChecklist(dir:string){
@@ -367,7 +419,7 @@ it.each([false,true])('DAG 只做一次 T01 造数及唯一核库，再让两条
   expect(attempts).toEqual([{accounts:['yuan1'],typed:[true]},{accounts:['yuan1','yuan2'],typed:[true,true]}]);
   expect(queries).toHaveLength(2);
   expect(queries[1]).toContainEqual({field:'id',operator:'eq',value:'D1'});
-  expect(trace).toEqual(['detail:1','/change','/submit','T01:inprocess','/approve','T01:completed','detail:2',action,action]);
+  expect(trace).toEqual([...launchTrace,action,action]);
   const batches=result.results.map((r:any)=>svc.store.get<Batch>('run',r.attempts[0].id));
   const assignments=batches.map((b:Batch)=>[b.lane,b.sessions.drafter.identity]);
   expect(assignments).toEqual(both?[['W1','yuan1'],['W2','yuan2']]:[['W2','yuan2'],['W1','yuan1']]);
@@ -400,6 +452,6 @@ it('清单 B23.drawing 绑定起草角色后按需造数，操作组把实测编
   expect(auditCounts).toEqual([1,3]);
   expect(attempts).toEqual([{accounts:['yuan1'],typed:[true]},{accounts:['yuan1','yuan2'],typed:[true,true]}]);
   expect(queries[1]).toContainEqual({field:'id',operator:'eq',value:'D1'});
-  expect(trace).toEqual(['detail:1','/change','/submit','T01:inprocess','/approve','T01:completed','detail:2',action]);
+  expect(trace).toEqual([...launchTrace,action]);
   await task({action:'cancel',taskId});
 },120000);

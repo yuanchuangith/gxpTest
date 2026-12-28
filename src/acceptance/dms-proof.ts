@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { AssertionFailure, Blocked } from '../types.js';
-import type { Branch } from './contract.js';
+import { writePolicy, type AuthoredWrite, type Branch } from './contract.js';
 
 export const text=z.string().trim().min(1);
 export const raw=z.union([z.string(),z.boolean(),z.number()]).nullish().transform(v=>v??null);
@@ -46,15 +46,15 @@ export interface DmsRule {
   verify:(facts:Record<string,unknown>)=>void;
 }
 
-type Info=Omit<Branch,'itemId'|'role'|'rules'|'writes'> &
-  {rule:string;role?:string;writes?:string[]};
+type Info=Omit<Branch,'itemId'|'role'|'rules'|'writes'|'submissions'> &
+  {rule:string;role?:string;writes?:AuthoredWrite[]};
 
 // These schemas validate observations only. Branch metadata, actions and expected
 // values are authored locally and never supplied by the observer.
 export function rule<S extends z.ZodRawShape>(info:Info,shape:S,verify:(facts:z.infer<z.ZodObject<S>>)=>void):DmsRule {
-  const {rule:code,...metadata}=info;
+  const {rule:code,writes=[],...metadata}=info;
   const itemId=info.id.slice(0,info.id.lastIndexOf('.'));
-  const definition:Branch={itemId,rules:[code],role:'drafter',writes:[],...metadata};
+  const definition:Branch={itemId,rules:[code],role:'drafter',...writePolicy(writes),...metadata};
   const schema=z.object(shape);
   return {definition,verify(facts) {
     if (definition.hold) throw new Blocked(definition.hold);

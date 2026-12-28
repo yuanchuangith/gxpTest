@@ -29,6 +29,24 @@ export interface Reader {
   readRaw?(tool: ReadTool, args: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+// A failed rebind must not be treated as an optional page hint being absent.
+export class BindingConflict extends Blocked {}
+
+// The wire error only identifies the stale read. Rebuild the read from its
+// original route/ref in LookClient; retrying this exact payload would reuse
+// the obsolete expected_binding. Never carry a query or response in the error.
+export class BindingMismatch extends BindingConflict {
+  readonly refId?:string;
+  readonly designId?:string;
+  constructor(readonly tool:ReadTool,expected:unknown,readonly unresolvedPage=false){
+    super('Look 项目、页面或版本已变化，需重新确认范围：'+tool);
+    if(expected&&typeof expected==='object'){
+      if('action_ref_id' in expected&&typeof expected.action_ref_id==='string')this.refId=expected.action_ref_id;
+      if('design_id' in expected&&typeof expected.design_id==='string')this.designId=expected.design_id;
+    }
+  }
+}
+
 /** Share structural hints within one task, never publication decisions, row
  * probes or SQL. A new stdio child may point to another activated project. */
 export class LookMetadata {
@@ -157,20 +175,27 @@ export class LookTransport implements Reader {
     if(!client)throw new Blocked('Look 已断开');
     // The MCP SDK matches replies by JSON-RPC id. Keep individual deadlines
     // independent; a local timeout must not tear down another lane's session.
-    const invoke=(target:Client)=>watchLook(tool,this.timeout,async()=>{
-      const reply=await target.callTool({name:tool,arguments:args},undefined,{timeout:this.timeout})
-        .catch(()=>{throw new Blocked(`Look ${tool} 超时或不可用`)});
-      if(reply.isError)throw new Blocked(`Look ${tool} 拒绝读取`);
-      const raw=extractPayload(reply);
-      if(raw?.error_code==='evidence_binding_mismatch')
-        throw new Blocked('Look 项目、页面或版本已变化，需重新确认范围');
-      if(!raw||raw.blocked||raw.error||raw.ok===false)throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
-      return raw;
-    });
+    const invoke=async(target:Client)=>{
+      const result=await watchLook(tool,this.timeout,async()=>{
+        const reply=await target.callTool({name:tool,arguments:args},undefined,{timeout:this.timeout})
+          .catch(()=>{throw new Blocked(`Look ${tool} 超时或不可用`)});
+        const raw=extractPayload(reply);
+        // A recoverable mismatch is not a failed step or a reason to take a
+        // screenshot. The owning read decides whether a refresh is permitted.
+        if(raw?.error_code==='evidence_binding_mismatch')
+          return new BindingMismatch(tool,args.expected_binding,
+            Array.isArray(raw.unverified_fields)&&raw.unverified_fields.includes('page_id'));
+        if(reply.isError)throw new Blocked(`Look ${tool} 拒绝读取`);
+        if(!raw||raw.blocked||raw.error||raw.ok===false)throw new Blocked(`Look ${tool} 未提供有效的结构化证据`);
+        return raw;
+      });
+      if(result instanceof BindingMismatch)throw result;
+      return result;
+    };
     try{return await invoke(client)}
     catch(error){
       // Only the raw diagnostic reader retried a disconnected stdio child.
-      if(!retry||this.closed!==closed||this.client===client||error instanceof HangTimeout)throw error;
+      if(!retry||this.closed!==closed||this.client===client||error instanceof HangTimeout||error instanceof BindingMismatch)throw error;
       await this.connect();
       if(!this.client)throw error;
       return invoke(this.client);

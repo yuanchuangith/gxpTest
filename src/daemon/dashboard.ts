@@ -48,7 +48,7 @@ ${saved?'':viewerStyles}
 ${saved?'':viewer}
 <div class="grid"><section class="panel"><nav class="tabs" role="tablist" aria-label="验收信息"></nav><div id="rows" role="tabpanel"></div></section>
 <aside class="panel"><h2 id="caseLabel">当前用例</h2><div class="focus"><div class="code" id="case"></div><strong id="caseTitle"></strong><p id="object" class="meta"></p></div>
-<small>最近更新</small><p id="updated"></p><small>批次标识</small><div id="id" class="time"></div></aside></div>
+<small>最近更新</small><p id="updated"></p><small id="id-label"></small><div id="id" class="time"></div></aside></div>
 <p id="note" class="note"></p></main>
 <script>
 ${summaryScript}
@@ -59,12 +59,13 @@ const el=(tag,t,cls='')=>{const n=document.createElement(tag);n.className=cls;n.
 const times=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false});
 const ms=t=>t==null?'':t<1000?t+' ms':(t/1000).toFixed(1)+' s';
 const labels={PASSED:'通过',FAILED:'失败',BLOCKED:'阻塞',UNVERIFIED:'未验证',SKIPPED:'跳过',PENDING:'待执行'};
-const status={AWAITING_CONFIRMATION:'待核准',RUNNING:'执行中',PAUSING:'暂停中',PAUSED:'已暂停',STOPPING:'停止中',STOPPED:'已停止',FINISHED:'已结束',BLOCKED:'已阻塞',OBSERVING:'原生观察'};
+const status={PLANNED:'待启动',NEEDS_BATCH:'等待操作组',NEEDS_NATIVE:'等待原生观察',AWAITING_CONFIRMATION:'待核准',RUNNING:'执行中',PAUSING:'暂停中',PAUSED:'已暂停',STOPPING:'停止中',STOPPED:'已停止',FINISHED:'已结束',BLOCKED:'已阻塞',OBSERVING:'原生观察'};
 const fields={objectRows:'对象',inputRows:'输入行',distributionRows:'落账',tasks:'任务',copies:'份数',detailRows:'明细',savedRows:'已保存'};
 const checks={reissueInput:'补发输入行',reissueSettlement:'补发落账和任务',recordApplyDetails:'三态明细与正文',recordApplyPages:'页数和打印配置',workflowReceipt:'流程回执'};
 const metrics={lookMs:'Look 核验',browserMs:'浏览器操作',elapsedMs:'批次总耗时',manualMs:'等待本人确认',waitMs:'页面与流程等待',formMs:'表单准备'};
 function tick(){
   if(!data)return;
+  if(data.planId)return text('clock',times(data.started));
   const running=['AWAITING_CONFIRMATION','RUNNING','OBSERVING','PAUSING','STOPPING'].includes(data.status);
   const seconds=Math.max(0,Math.floor(((running?Date.now():Date.parse(data.updated))-Date.parse(data.started))/1000));
   text('clock',[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':'));
@@ -105,20 +106,23 @@ function rows(){
 });
 function draw(){
   ${saved?'':'updateViewer(data);'}
-  const p=data,active=p.cases.find(c=>c.id===p.current)||p.cases.at(-1),native=p.mode==='native';
+  const p=data,active=p.cases.find(c=>c.id===p.current)||p.cases.at(p.planId?0:-1);
+  const native=p.mode==='native'||p.status==='NEEDS_NATIVE';
   text('title',p.title);text('phase',p.phase);text('status',status[p.status]||p.status);
-  text('mode',({codex:'Codex',antigravity:'Antigravity',cli:'CLI'}[p.host]||p.host)+' · '+(native?'原生浏览器 · 观察记录':'专用 Playwright'));
+  text('mode',[({codex:'Codex',antigravity:'Antigravity',cli:'CLI'}[p.host]||p.host),
+    native?'原生浏览器 · 观察记录':'专用 Playwright',p.routeReason].filter(Boolean).join(' · '));
   parallelSummary(p,ms);
   text('case',[active?.lane,active?.id].filter(Boolean).join(' · '));text('caseTitle',active?.title||'');text('object',p.object);text('updated',times(p.updated));text('id',p.id.slice(0,8));
-  text('caseLabel',p.status==='FINISHED'?'最后用例':'当前用例');
-  text('timelabel',p.status==='AWAITING_CONFIRMATION'?'等待核准':native?'观察时长':'已运行');
+  text('id-label',p.planId?'计划标识':native?'观察标识':'批次标识');
+  text('caseLabel',p.planId?'首个用例':p.status==='FINISHED'?'最后用例':'当前用例');
+  text('timelabel',p.planId?'计划生成于':p.status==='AWAITING_CONFIRMATION'?'等待核准':native?'观察时长':'已运行');
   const single=!native&&p.cases.length===1,done=single?Math.min(active.step,active.total):p.cases.length-(p.counts.PENDING||0),total=single?active.total:p.cases.length;
   if(!$('fill').dataset.started){$('fill').style.transition='none';$('fill').dataset.started='1'}else $('fill').style.transition='';
   text('fraction',done+' / '+total+(single?' 步':' 项'));$('fill').style.width=(100*done/Math.max(1,total))+'%';
   $('counts').replaceChildren(...Object.entries(labels).map(([s,t])=>{
     const n=el('div','','stat');n.append(el('span',t),el('b',p.counts[s]||0,!p.counts[s]?'':s==='PASSED'?'good':s==='FAILED'?'bad':['BLOCKED','UNVERIFIED'].includes(s)?'warn':''));return n;
   }));
-  text('note',native?'原生观察记录仅显示最近上报的业务节点，不代替自动执行回执。':'只读进度 · 刷新或关闭页面不会影响测试。');
+  text('note',native?'原生观察记录仅显示最近上报的业务节点，不代替自动执行回执。':'');
   tick();rows();
 }
 function connection(label,live){text('link',label);$('dot').className='dot'+(live?' live':'')}
@@ -126,9 +130,12 @@ if(data){draw();connection('本地报告',false)}
 else{
   const stream=new EventSource(location.pathname+'/events');
   stream.onopen=()=>connection('已连接',true);
-  stream.onerror=()=>connection('连接中断 · 正在重连',false);
+  stream.onerror=()=>{
+    if(['FINISHED','STOPPED'].includes(data?.status)){stream.close();connection('任务已结束',false);return}
+    connection(stream.readyState===EventSource.CLOSED?'已断开':'连接中断 · 正在重连',false);
+  };
   stream.addEventListener('snapshot',e=>{data=JSON.parse(e.data);draw()});
-  ${saved?'':"stream.addEventListener('handoffs',e=>{if(data){data.handoffs=JSON.parse(e.data);updateViewer(data)}});"}
+  ${saved?'':'watchProgress(stream);'}
   stream.addEventListener('delta',e=>{
     const d=JSON.parse(e.data);
     if(!data||d.seq<=data.seq)return;

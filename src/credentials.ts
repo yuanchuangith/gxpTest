@@ -26,6 +26,27 @@ const pair = z.object({username:z.string().min(1).max(200),password:z.string().m
 type Scope = Pick<BrowserOptions,'baseUrl'|'roles'>;
 type CredentialScope = {environment?:string; browser:Scope; automation?:AccountPolicy};
 
+// Public readiness only reports these fixed messages, never native vault
+// errors, index contents, environment variable names or supplied usernames.
+const problems={
+  NOT_REGISTERED:'当前环境没有该身份可用的登记项，请本人在终端登记测试账号。',
+  INDEX_UNREADABLE:'无法读取本地凭据索引，请核对当前用户与文件权限。',
+  INDEX_INVALID:'本地凭据文件格式有误，请本人检查凭据索引格式。',
+  BINDING_CHANGED:'测试站点、环境或账号已变化，请本人重新登记该角色。',
+  VAULT_MISSING:'系统凭据管理器中没有该测试账号，请本人重新登记。',
+  VAULT_UNAVAILABLE:'无法读取本机测试账号，请核对当前系统用户与凭据管理器权限。',
+  VAULT_INVALID:'本机凭据记录格式有误，请本人重新登记该角色。',
+  PASSWORD_UNAVAILABLE:'本机凭据缺少有效密码，请核对当前进程的环境变量或重新登记。',
+  IDENTITY_MISMATCH:'凭据账号与测试角色不一致，请本人重新登记。',
+  POLICY_BLOCKED:'配置或登记的账号不符合测试账号策略，请核对角色绑定和允许名单。',
+  UNAVAILABLE:'无法核实本机凭据，请本人检查当前用户及登记状态。'
+};
+type Problem=keyof typeof problems;
+export class CredentialError extends Blocked {
+  constructor(readonly code:Problem){super(problems[code])}
+}
+class IdentityMismatch extends AccountPolicyBlocked {}
+
 function checkRole(scope:CredentialScope,role:string) {
   const identity=scope.browser.roles[role]?.identity;
   if(identity&&accountKey(identity)!=='@login')assertAccountAllowed(scope.automation,identity,'配置的角色');
@@ -35,7 +56,7 @@ function checkBinding(scope:CredentialScope,role:string,username:string,group=fa
   if(!group&&!scope.automation?.allowedAccounts?.length)return;
   const identity=scope.browser.roles[role]?.identity;
   if(identity&&accountKey(identity)!=='@login'&&accountKey(identity)!==accountKey(username))
-    throw new AccountPolicyBlocked(group?'输入的用户名与所选角色组的测试账号不符':'凭据账号与测试角色不一致，请本人重新登记');
+    throw new IdentityMismatch(group?'输入的用户名与所选角色组的测试账号不符':problems.IDENTITY_MISMATCH);
 }
 
 function target(environment:string, browser:Scope, role:string) {
@@ -43,7 +64,7 @@ function target(environment:string, browser:Scope, role:string) {
   return ['GxpCpmTest', environment, new URL(browser.baseUrl).origin, role, browser.roles[role].account].join('/');
 }
 
-type Selection = {role?:string;roles?:string;identity?:string};
+type Selection = {role?:string;roles?:string;identity?:string;identities?:string};
 
 // Keep every existing role/vault target. A lane-only identity can be registered
 // without inventing a business role or storing its username in the index.
@@ -66,11 +87,17 @@ function credentialScope(scope:CredentialScope):CredentialScope{
   return {...scope,browser:{baseUrl:scope.browser.baseUrl,roles}};
 }
 
-/** Resolve a single account group before the terminal asks for any secret. */
-export function registrationRoles(config:Settings,selection:Selection) {
-  const {role,roles,identity}=selection;
-  if([role,roles,identity].filter(arg=>arg!==undefined).length>1)
-    throw new Blocked('--role、--roles、--identity 只能指定一个');
+/** Validate every target before the terminal asks for any secret. */
+export function registrationRoles(config:Settings,selection:Selection):string[] {
+  const {role,roles,identity,identities}=selection;
+  if([role,roles,identity,identities].filter(arg=>arg!==undefined).length>1)
+    throw new Blocked('--role、--roles、--identity、--identities 只能指定一个');
+  if(identities!==undefined){
+    const ids=identities.split(',').map(accountKey);
+    if(ids.length<2||new Set(ids).size!==ids.length||ids.some(id=>!id||id.startsWith('@')))
+      throw new Blocked('请指定至少两个不重复的完整测试账号 ID');
+    return ids.flatMap(id=>registrationRoles(config,{identity:id}));
+  }
   const configured=identity===undefined?config.browser.roles:credentialScope(config).browser.roles;
   let names:string[];
   if(identity!==undefined){
@@ -119,6 +146,8 @@ function editAccounts(file:string,edit:(cfg:CredentialsConfig,changes:Change[])=
     for(const {entry,after} of changes){
       attempted++;
       writeEntry(entry,after);
+      if(after!==null&&entry.getPassword()!==after)
+        throw new Blocked('系统凭据写入后未能正确读回，登记未完成，请检查当前用户的凭据管理器');
     }
     renameSync(tmp,file);
     committed=true;
@@ -138,17 +167,22 @@ function editAccounts(file:string,edit:(cfg:CredentialsConfig,changes:Change[])=
   }
 }
 
-export function saveAccount(config:Settings,selection:string|Selection,username:string,password:string,file=getCredentialsPath()) {
-  const value=pair.safeParse({username:username.trim(),password});
-  if(!value.success)throw new Blocked('用户名或密码为空或过长');
+export function saveAccount(config:Settings,selection:string|Selection,username:string|undefined,password:string,file=getCredentialsPath()) {
   const opts=typeof selection==='string'?{role:selection}:selection;
   const roles=registrationRoles(config,opts);
   const scope=credentialScope(config);
-  assertAccountAllowed(config.automation,value.data.username,'待登记的');
-  checkBinding(scope,roles[0],value.data.username,opts.identity!==undefined||opts.roles!==undefined);
-  const after=JSON.stringify(value.data);
+  const multiple=opts.identities!==undefined;
+  if(multiple&&username)throw new Blocked('多账号登记使用配置中的各自账号 ID');
+  const bindings=roles.map(role=>{
+    const id=multiple?scope.browser.roles[role].identity:username?.trim();
+    const value=pair.safeParse({username:id,password});
+    if(!value.success||!password.trim())throw new Blocked('用户名或密码为空或过长');
+    assertAccountAllowed(config.automation,value.data.username,'待登记的');
+    checkBinding(scope,role,value.data.username,multiple||opts.identity!==undefined||opts.roles!==undefined);
+    return {role,after:JSON.stringify(value.data)};
+  });
   return editAccounts(file,(cfg,changes)=>{
-    for(const role of roles){
+    for(const {role,after} of bindings){
       const vault=target(config.environment,scope.browser,role);
       const entry=new Entry(vault,role);
       changes.push({entry,before:entry.getPassword(),after});
@@ -240,14 +274,19 @@ function checkSavedAccount(entry:unknown,scope:CredentialScope,role:string) {
 
 /** Load only from the local machine. Never return usernames or passwords through MCP. */
 export function loadCredentials(file = getCredentialsPath(), role?:string, scope?:CredentialScope): CredentialsConfig | undefined {
-  if (!existsSync(file)) return undefined;
+  let source:string;
+  try {source=readFileSync(file,'utf8')}
+  catch(e){
+    if((e as NodeJS.ErrnoException).code==='ENOENT')return;
+    throw new CredentialError('INDEX_UNREADABLE');
+  }
   try {
-    const data=JSON.parse(readFileSync(file, 'utf8'));
+    const data=JSON.parse(source.replace(/^\uFEFF/,''));
     if(role&&scope)checkSavedAccount(data?.roles?.[role],scope,role);
     return credentialsSchema.parse(data);
   } catch(e) {
     if(e instanceof AccountPolicyBlocked)throw e;
-    throw new Blocked(`本地凭据文件格式有误，请检查 ${file}`);
+    throw new CredentialError('INDEX_INVALID');
   }
 }
 
@@ -272,17 +311,19 @@ export function resolveRoleCredential(role: string, file = getCredentialsPath(),
   let credential:z.infer<typeof fileCredential>;
   if ('vault' in entry) {
     if (!scope?.environment || entry.vault !== target(scope.environment,scope.browser,role)) {
-      throw new Blocked('测试站点、环境或账号已变化，请本人重新登记该角色');
+      throw new CredentialError('BINDING_CHANGED');
     }
+    let saved:string|null;
+    try {saved=new Entry(entry.vault,role).getPassword()}
+    catch {throw new CredentialError('VAULT_UNAVAILABLE')}
+    if(!saved)throw new CredentialError('VAULT_MISSING');
     try {
-      const saved = new Entry(entry.vault,role).getPassword();
-      if(!saved)throw new Blocked('系统凭据管理器中没有该测试账号，请本人重新登记');
       const data=JSON.parse(saved);
       checkSavedAccount(data,scope,role);
       credential=pair.parse(data);
     } catch (e) {
       if(e instanceof Blocked)throw e;
-      throw new Blocked('无法读取本机测试账号，请本人重新登记该角色');
+      throw new CredentialError('VAULT_INVALID');
     }
   } else credential=entry;
   const {username,passwordEnv}=credential;
@@ -293,7 +334,7 @@ export function resolveRoleCredential(role: string, file = getCredentialsPath(),
   }
   const password = credential.password ?? (passwordEnv ? process.env[passwordEnv] : undefined);
   if (!password) {
-    throw new Blocked('本机凭据缺少有效密码，请本人重新登记该角色');
+    throw new CredentialError('PASSWORD_UNAVAILABLE');
   }
   if(!password.trim()||password==='YOUR_TEST_PASSWORD')return;
   return {username,password,selectors:cfg.login};
@@ -314,14 +355,43 @@ export function resolveLaneCredential(role:string,identity:string,root:Credentia
   return saved;
 }
 
-/** Check the configured identity and the saved credential with a single vault read. */
-export function roleCredentialStatus(config:Settings,role:string) {
+type CredentialIssues=Record<string,{code:Problem;message:string}>;
+
+/** Preserve the public role shape while collecting the reason from the same read. */
+export function roleCredentialStatus(config:CredentialScope,role:string,issues?:CredentialIssues) {
   if(!Object.hasOwn(config.browser.roles,role))return {hasCredential:false,policyBlocked:false};
+  let code:Problem='NOT_REGISTERED';
   try {
-    return {hasCredential:!!resolveRoleCredential(role,undefined,config),policyBlocked:false};
+    if(resolveRoleCredential(role,undefined,config))return {hasCredential:true,policyBlocked:false};
   } catch (e) {
-    return {hasCredential:false,policyBlocked:e instanceof AccountPolicyBlocked};
+    if(e instanceof CredentialError)code=e.code;
+    else if(e instanceof IdentityMismatch)code='IDENTITY_MISMATCH';
+    else code=e instanceof AccountPolicyBlocked?'POLICY_BLOCKED':'UNAVAILABLE';
   }
+  if(issues)issues[role]={code,message:problems[code]};
+  return {hasCredential:false,policyBlocked:code==='POLICY_BLOCKED'||code==='IDENTITY_MISMATCH'};
+}
+
+export function credentialReadiness(config:Settings) {
+  const credentialIssues:CredentialIssues=Object.create(null);
+  const accounts:Record<string,{identity:string;roles:string[];hasCredential:boolean;policyBlocked:boolean;
+    issue?:CredentialIssues[string]}>=Object.create(null);
+  const roles:Record<string,{identity:string;hasCredential:boolean;policyBlocked:boolean}>={};
+  const scope=credentialScope(config);
+  for(const [role,{identity}] of Object.entries(scope.browser.roles)){
+    const original=Object.hasOwn(config.browser.roles,role);
+    const issues:CredentialIssues=original?credentialIssues:Object.create(null);
+    const status=roleCredentialStatus(scope,role,issues);
+    if(original)roles[role]={identity,...status};
+    const id=accountKey(identity);
+    if(!id||id.startsWith('@'))continue;
+    const account=accounts[id]??={identity,roles:[],hasCredential:true,policyBlocked:false};
+    account.roles.push(role);
+    account.hasCredential&&=status.hasCredential;
+    account.policyBlocked||=status.policyBlocked;
+    if(!status.hasCredential)account.issue??=issues[role];
+  }
+  return {roles,credentialIssues,accounts};
 }
 
 export function hasRoleCredential(config:Settings,role:string):boolean {

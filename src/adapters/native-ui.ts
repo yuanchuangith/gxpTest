@@ -193,7 +193,8 @@ export async function confirmAudit(panel:Locator,accountId:string,{
 export function readOptions(panel:HTMLElement) {
   const native=panel.matches('select')?panel as HTMLSelectElement:panel.querySelector('select');
   if(native)return {partial:false,rows:[...native.options].map(o=>({
-    label:o.label.trim(),value:o.getAttribute('value'),disabled:o.matches(':disabled')
+    label:o.label.trim(),value:o.getAttribute('value'),disabled:o.matches(':disabled,[aria-disabled=true]')||
+      !!o.closest('optgroup[disabled],optgroup[aria-disabled=true]')
   }))};
   const ax=new Map<string,string|null>();
   for(const el of panel.querySelectorAll<HTMLElement>('[role=option][aria-label]')){
@@ -203,14 +204,34 @@ export function readOptions(panel:HTMLElement) {
   const items=[...panel.querySelectorAll<HTMLElement>('.ant-select-item-option')].filter(n=>n.getBoundingClientRect().width);
   const labels=items.map(option=>(option.querySelector<HTMLElement>('.ant-select-item-option-content')??option).innerText.trim());
   const unique=new Set(labels).size===labels.length;
-  const rows=items.map((option,i)=>{
-    const label=labels[i];
-    const value=option.getAttribute('data-value')??option.getAttribute('value')??(unique?ax.get(label):null)??null;
-    return {label,value,disabled:option.matches('[aria-disabled=true],.ant-select-item-option-disabled')};
-  });
   const holder=panel.querySelector<HTMLElement>('.rc-virtual-list-holder');
   const partial=!!panel.querySelector('.rc-virtual-list-scrollbar')||!!holder&&holder.scrollHeight>holder.clientHeight+1&&
     (holder.querySelector('.rc-virtual-list-holder-inner')?.getBoundingClientRect().height??0)<holder.scrollHeight-1;
+  // rc-select renders a small accessibility list next to its visual list.
+  // GXP TextWidget labels are React elements, so those options often have no
+  // aria-label. Their IDs still encode the actual position in the flat list.
+  const indexed=new Map<number,string>();
+  const lists=panel.querySelectorAll<HTMLElement>('[role=listbox][id]');
+  if(!partial&&lists.length===1&&!panel.querySelector('.ant-select-item-group')){
+    const list=lists[0],prefix=list.id+'_';
+    const owners=[...document.querySelectorAll('[role=combobox][aria-expanded=true]')].filter(input=>
+      ['aria-controls','aria-owns'].some(name=>input.getAttribute(name)?.split(/\s+/).includes(list.id)));
+    if(owners.length===1&&document.querySelectorAll('#'+CSS.escape(list.id)).length===1){
+      for(const node of list.querySelectorAll<HTMLElement>(':scope > [role=option][id]')){
+        const suffix=node.id.slice(prefix.length);
+        if(!node.id.startsWith(prefix)||!/^\d+$/.test(suffix))continue;
+        const index=Number(suffix),code=node.textContent?.trim(),label=node.getAttribute('aria-label')?.trim();
+        if(index>=items.length||!code||code===labels[index]||node.contains(items[index]))continue;
+        if(label&&label!==labels[index]||indexed.has(index))throw new Error('下拉选项索引与显示内容冲突');
+        indexed.set(index,code);
+      }
+    }
+  }
+  const rows=items.map((option,i)=>{
+    const label=labels[i];
+    const value=option.getAttribute('data-value')??option.getAttribute('value')??indexed.get(i)??(unique?ax.get(label):null)??null;
+    return {label,value,disabled:option.matches('[aria-disabled=true],[disabled],.ant-select-item-option-disabled')};
+  });
   return {partial,rows};
 }
 

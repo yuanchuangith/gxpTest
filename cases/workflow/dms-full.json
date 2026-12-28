@@ -191,7 +191,7 @@
     "steps": [
       {"action":"click","component":"submitNew","write":"submit","guards":[{"component":"recordId","value":"{{newRecordId}}"}]},
       {"action":"capture","component":"submittedInstance","saveAs":"newInstance"},
-      {"action":"workflow","flow":"new","instance":"newInstance"}
+      {"action":"workflow","flow":"new","instance":"newInstance","qaChecks":["preview","allow_extend_edit"]}
     ]
   },
   {

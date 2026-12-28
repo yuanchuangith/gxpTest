@@ -1,8 +1,25 @@
 import { expect, it } from 'vitest';
-import { AccountPolicyBlocked, allowsSelfReview, assertAccountAllowed, configSchema,
-  filterAllowedAccounts, isAccountAllowed } from '../src/config.js';
+import { AccountPolicyBlocked, allowsSelfReview, approvalMember, assertAccountAllowed, canSelfReview, configSchema,
+  filterAllowedAccounts, isAccountAllowed, loadConfig, root, sampleSelfReview } from '../src/config.js';
+import { join } from 'node:path';
 
 const parse=configSchema.shape.automation;
+it('空授权沿用账号策略，不授权其他起草人，显式关闭仍阻止选人和自审',()=>{
+  const cfg=loadConfig(join(root,'config/environments.example.json'));
+  cfg.browser.roles.drafter.identity='yuan1';
+  cfg.automation={allowSelfReview:true,accountId:'yuan1',allowedAccounts:['yuan1','yuan3'],selfReviewGrants:[]};
+  cfg.workflow.change.nodes.review={roles:['drafter'],agree:'agree',sendBack:'sendBack',fields:[],readOnly:[]};
+  const pick=()=>approvalMember(cfg,'drafter','yuan1',{flow:'change',node:'review'},'O');
+  expect(pick()).toBe('yuan1');
+  expect(canSelfReview(cfg,'drafter','yuan1','change','review','O')).toBe(true);
+  expect(canSelfReview(cfg,'drafter','yuan3','change','review','O')).toBe(false);
+  expect(canSelfReview(cfg,'drafter','yuan1','change','missing','O')).toBe(false);
+  expect(sampleSelfReview(cfg,'yuan1','change','O')).toBe(true);
+  cfg.automation.allowSelfReview=false;
+  expect(pick).toThrow('未获');
+  expect(canSelfReview(cfg,'drafter','yuan1','change','review','O')).toBe(false);
+  expect(sampleSelfReview(cfg,'yuan1','change','O')).toBe(false);
+});
 it('账号策略忽略首尾空格和大小写，精确匹配且排除优先，保留首次拼写和候选顺序',()=>{
   const policy=parse.parse({
     allowedAccounts:[' yuan1 ','Yuan1','yuan2','yUAN'],excludedAccounts:['yuan',' Yuan '],

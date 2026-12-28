@@ -62,8 +62,8 @@ const dbVars: Record<string, string[]> = {
   revisionDraft: ['revisionChildYId','revisionChildNId'],
   revisionEffective: ['revisionDocumentId','revisionVersion']
 };
-export function neededVars(cases: TestCase[]): string[] {
-  const bound = new Set(['batch','runId']);
+export function neededVars(cases: TestCase[], provided:readonly string[]=[]): string[] {
+  const bound = new Set(['batch','runId',...provided]);
   if(cases.some(c=>c.steps.some(s=>s.action==='selectMember')))bound.add('loginAccount');
   const required = new Set<string>();
   for (const step of cases.flatMap(c => c.steps)) {
@@ -72,13 +72,29 @@ export function neededVars(cases: TestCase[]): string[] {
       for (const name of dbVars[step.check] ?? dmsBindings[step.check] ?? []) bound.add(name);
     } else if (step.action === 'workflow') {
       if (!bound.has(step.instance)) throw new Blocked('审批前没有取得实例号：' + step.instance);
+      if (step.taskFrom && !bound.has(step.taskFrom)) throw new Blocked('审批前没有取得待办号：' + step.taskFrom);
+      if (step.stopAt && step.saveAs) bound.add(step.saveAs);
     } else {
-      for (const pattern of [step.value, ...(step.guards ?? []).map(g => g.value), ...step.rejection?.contains ?? []]) {
+      if (step.rejection) for (const name of dmsInputs[step.rejection.check] ?? []) if (!bound.has(name)) required.add(name);
+      for (const pattern of [step.value, step.version, step.recordName, ...(step.guards ?? []).map(g => g.value), ...step.rejection?.contains ?? []]) {
         for (const [,name] of pattern?.matchAll(/\{\{([\w.:-]+)\}\}/g) ?? []) {
           if (!bound.has(name)) required.add(name);
         }
       }
       if (step.action === 'capture' && step.saveAs) bound.add(step.saveAs);
+      if (step.receipt === 'recordLaunch') bound.add('applyInstance');
+      if (step.receipt === 'changeLaunch') {
+        bound.add('changeNewRecordId');
+        bound.add('changeNewInstance');
+      }
+      if (step.receipt === 'directLaunch') {
+        if (!step.saveAs || !/^(changeNew|changeRevision|new|revision)Instance$/.test(step.saveAs))
+          throw new Blocked('未声明原单发起回执的业务键');
+        const phase=step.saveAs.slice(0,-'Instance'.length);
+        bound.add(phase+'RecordId');
+        bound.add(step.saveAs);
+        if (phase==='new'||phase==='revision') for (const name of dbVars[phase+'Draft']) bound.add(name);
+      }
     }
   }
   return [...required];

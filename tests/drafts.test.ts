@@ -1,8 +1,15 @@
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { loadConfig, root } from '../src/config.js';
+import { BusinessMapEngine } from '../src/map/resolver.js';
+import { Store } from '../src/storage/index.js';
+import { initialState, overview } from '../src/acceptance/state.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { importAcceptance, parseChecklist } from '../src/importer/acceptance.js';
 import { buildChecklist, checkAssertions, draftsSchema, planSummary, type Source } from '../src/acceptance/planner.js';
+import { adaptivePlan } from '../src/acceptance/calibration.js';
+import { isSerial } from '../src/acceptance/scheduler.js';
 
 const config = loadConfig(join(root,'config/environments.example.json'));
 const heading='# 记录类型及限制编辑功能｜关联验证';
@@ -27,6 +34,66 @@ function plan(data:Source,drafts:unknown[]=[],itemIds?:string[]){
   return buildChecklist(config,data,{host:'antigravity',drafts:draftsSchema.parse(drafts),itemIds});
 }
 
+it('B2 分阶段与自适应规划均剥离 T01；S01 未授权或超限时绝不退回分支建单',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-b2-plan-'));
+  const store=new Store(dir);
+  try{
+    const maps=new BusinessMapEngine(store);
+    const cfg=structuredClone(config);
+    Object.assign(cfg.look,{projectId:'p',appId:'a'});
+    const data=source('- [ ] **B2 切换适用范围（D-02）。**');
+    const build=(stage:'S01'|'S02',maxCreates:number)=>buildChecklist(cfg,data,{
+      host:'codex',executionMode:'assisted',autoSeed:true,seedScope:{stages:[stage],maxCreates}
+    },undefined,maps);
+    const job=(await build('S01',1)).jobs.find(j=>j.branch.id==='B2.switch')!;
+    expect(job.gaps).toEqual([]);
+    expect(job.seedInputs).toEqual(['changeNewDetailId','newFileCode']);
+    expect(isSerial(job)).toBe(true);
+    expect(job.seedTarget?.chain?.goal).toEqual({stage:'S01',isolated:true});
+    for(const plan of [job.plan!,await adaptivePlan(cfg,job,data)]){
+      expect(plan.cases.map(test=>test.id)).toEqual(['T02','T03','T04']);
+      expect(plan.gaps).toEqual([]);
+      expect(plan.writes).toEqual([]);
+      expect(plan.cases[0].dependsOn).toEqual([]);
+    }
+    for(const [stage,limit,reason] of [['S02',1,'未授权写入阶段：S01'],['S01',0,'超过任务上限 0']] as const){
+      const denied=(await build(stage,limit)).jobs.find(j=>j.branch.id==='B2.switch')!;
+      expect(denied.gaps.join('；')).toContain(reason);
+      expect(denied.plan?.cases.some(test=>test.id==='T01')).toBe(false);
+    }
+  }finally{store.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('新任务分阶段授权按分支语义编译；独占样本的确定缺口提前聚合，不创建新尝试',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-plan-'));
+  const store=new Store(dir);
+  try{
+    const maps=new BusinessMapEngine(store);
+    const cfg=structuredClone(config);
+    cfg.workflow.change.nodes={};
+    const data=source('- [ ] **E7 版本刷新（R-08）。**','- [ ] **E1 混选（R-02）。**');
+    const seedScope={stages:['S01','S02','S03','S04','S07','S08','S09'] as const,maxCreates:5};
+    const request={host:'codex' as const,autoSeed:true,seedScope:{...seedScope,stages:[...seedScope.stages]}};
+    const planned=await buildChecklist(cfg,data,request,undefined,maps);
+    const summary=planSummary(planned);
+    expect(summary.seedTargets).toHaveLength(8);
+    expect(summary.seedTargets.every(t=>t.chain?.goal.stage==='S09'&&t.chain.goal.variant==='combo'&&t.chain.goal.isolated)).toBe(true);
+    expect(summary.seedTargets.some(t=>t.branchId==='E1.mixed')).toBe(false);
+    expect(summary.gaps[0].gaps).toEqual(['S01.template：未绑定 Look 测试项目']);
+    expect(summary.seed.recipes?.find(r=>r.nodeId==='S01.template')?.warnings)
+      .toContain('按本批实例核实审批节点：workflow.change.nodes');
+    expect(summary.warnings.filter(w=>w.includes('workflow.change.nodes'))).toHaveLength(1);
+    const task=initialState(planned,'test','清单');
+    expect(overview(task).blockers).toMatchObject([{id:'E7.NY.same',affected:7}]);
+    expect(task.rows.every(r=>!r.attempts.length)).toBe(true);
+    expect(task.rows.find(r=>r.id==='E1.mixed')?.status).toBe('PENDING');
+    await expect(buildChecklist(cfg,data,{...request,autoSeed:false},undefined,maps)).rejects.toThrow('autoSeed');
+    await expect(buildChecklist(cfg,data,{...request,executionMode:'native'},undefined,maps)).rejects.toThrow('专用执行器');
+    const legacy=await buildChecklist(cfg,data,{host:'codex',autoSeed:true},undefined,maps);
+    expect(legacy.jobs.some(j=>j.seedTarget?.chain)).toBe(false);
+  }finally{store.close();rmSync(dir,{recursive:true,force:true})}
+});
+
 it('以完整分支组合新主项，保持独立断言且不重复执行业务',async()=>{
   const data=source(alias,primary,'- [ ] **B2 切换适用范围（D-02）。**');
   const compose={itemId:'A7',compose:[{...child,assertions:[extra]},toggle,child]};
@@ -34,7 +101,8 @@ it('以完整分支组合新主项，保持独立断言且不重复执行业务'
   const jobs=result.jobs.filter(j=>j.branch.id===child.recipe);
   expect(jobs).toHaveLength(1);
   expect(jobs[0]).toMatchObject({
-    branch:{itemId:'A4',role:'drafter'},itemIds:['A4','A7'],gaps:[],
+    branch:{itemId:'A4',role:'drafter'},itemIds:['A4','A7'],mode:'dedicated',
+    gaps:[expect.stringContaining('补充观测字段')],
     assertions:[{...extra,field:'sourceIds'}],aliasAssertions:{A7:[extra]}
   });
   expect(jobs[0].branch.expect).toContain('两次提示');
@@ -65,7 +133,13 @@ it('未校准同号、主题不符、无对应发布动作或缺失来源均不�
   expect((await plan(unrelated)).jobs.every(j=>j.gaps.length>0)).toBe(true);
   const another=source(primary);
   another.ledger.checklistText=another.ledger.checklistText.replace(heading,'# 入库盘点');
-  expect((await plan(another)).jobs.every(j=>j.gaps.length===0)).toBe(true);
+  const matched=await plan(another);
+  expect(matched.jobs.filter(j=>j.branch.id!=='A4.children').every(j=>j.gaps.length===0)).toBe(true);
+  const children=matched.jobs.find(j=>j.branch.id==='A4.children')!;
+  expect(children.mode).toBe('dedicated');
+  expect(children.gaps).toEqual(expect.arrayContaining([expect.stringMatching(/^复用待执行变更：/),
+    expect.stringMatching(/^新建待执行变更：未授权新建 T01/)]));
+  expect(children.samplePlan!.cases.map(c=>c.id)).not.toContain('T01');
   const wrong=source(primary);
   wrong.rows=wrong.rows.filter(r=>r.action==='M7eIkGdT');
   expect((await plan(wrong)).jobs.every(j=>j.gaps[0]?.includes('关联动作'))).toBe(true);
@@ -115,8 +189,11 @@ it('摘要按版本、动作与用例求交；同动作、不同场景和不同�
   expect(brief.traceability).toMatchObject({
     related:{requirements:2,scenarios:4},boundRules:1,
     direct:{branches:1,items:2,requirements:1,scenarios:1},composed:{branches:1,items:1},
-    offline:1,readiness:{held:1,needsRecipe:1,ready:2}
+    offline:1,readiness:{held:1,needsRecipe:1,ready:1,needsEnvironment:1}
   });
+  // Traceability is independent of the test project being configured.
+  expect(brief.gaps.find(g=>g.id==='B2.switch')?.gaps).toContain('未绑定 Look 测试项目');
+  expect(brief.warnings).toContain('按本批实例核实审批节点：workflow.change.nodes');
   expect(planSummary(p,true).traceability).toMatchObject({byItem:expect.arrayContaining([
     expect.objectContaining({id:'B9',direct:{requirements:['UnhVyDLx/r1/r1'],scenarios:['UnhVyDLx/r1/tmpl']}})
   ])});
@@ -132,10 +209,21 @@ it.runIf(process.env.CPMTEST_PROGRESS)('只读核对原主清单的手工规则�
   expect(new Set(full.jobs.map(j=>j.branch.itemId))).toEqual(new Set(imported.ledger.items.map(i=>i.id)));
   expect(summary.branches).toBe(new Set(full.jobs.map(j=>j.branch.id)).size);
   expect(summary.modes.report).toBe(4);
+  expect(summary.modes.native).toBe(0);
   expect(summary.traceability).toMatchObject({
     direct:{scenarios:0,requirements:0},related:{scenarios:160,requirements:59,rules:43},offline:24,
-    readiness:{needsRecipe:0,needsRule:0,needsSource:0,held:1,report:4}
+    readiness:{needsRecipe:0,needsRule:0,needsSource:0,held:2,report:4}
   });
-  expect(summary.held).toEqual(['D4.import']);
-  expect(summary.gaps).toEqual([]);
+  expect(summary.held).toEqual(['B5.reopen','D4.import']);
+  expect(summary.omittedDraftChecks.map(check=>check.split('：')[0]).sort()).toEqual(['A4.children','B5.child','B5.main','B5.reopen']);
+  expect(summary.gaps.map(g=>g.id)).toEqual(['A4.children','B2.switch','E5.1.word','E5.2.unauthorized',
+    'E5.2.readOnly','E8.pdf','E8.pdf.N.after','E8.pdf.Y.before','E8.pdf.Y.after','E8.pdf.edited.before','E8.pdf.edited.after']);
+  expect(summary.traceability.readiness.needsNative).toBe(7);
+  expect(summary.gaps).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:'A4.children',gaps:expect.arrayContaining([
+      expect.stringMatching(/^复用待执行变更：/),expect.stringMatching(/^新建待执行变更：/)] )}),
+    expect.objectContaining({id:'B2.switch',gaps:expect.arrayContaining(['未绑定 Look 测试项目'])}),
+    expect.objectContaining({id:'E5.2.unauthorized',gaps:['缺少测试角色：unauthorized']}),
+    expect.objectContaining({id:'E5.2.readOnly',gaps:['缺少测试角色：readOnly']})
+  ]));
 });

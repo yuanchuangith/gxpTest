@@ -2,9 +2,13 @@
 
 ## 清单中的只读核验
 
-使用 [test_task.check](acceptance.md)，不在清单执行中另起一套查询。绑定的角色和机构由执行器提供。A4 用 `db:{template:"dmsA4Draft",stage:"bothBlank",fileCode,draftId,sourceDetailId}`，objectId 为 draftId。第二次改用 onlySecond 并传首轮返回的 `extracted.baselineId`；只在同一执行器会话、任务、账号及草稿下有效。两次预期拦截仍须各自登记写前断点和实际回执。
+清单内按[当前执行段](acceptance.md#从任务返回值决定下一步)核库。`dedicated` 由执行器核验；`NEEDS_BATCH` 把 `{action:"check",objectId,db}` 放进 `batch` 的 `steps`；`NEEDS_NATIVE` 用 `test_task({command:{action:"check",taskId,runId,context,objectId,db}})`。不要在清单中另起 `verify_db_assertion` 或更换机构。
 
-B4.lineage 和 B5.reopen 分别用 `db:{template:"dmsB4Lineage",fileCode}`、`db:{template:"dmsB5Reopen",fileCode}`，objectId 为同一 UAT 文件编号。任务外使用 `verify_db_assertion` 时，账号必须能从本机配置或专用会话独立核实，不能临时替换。
+普通 `A4.children` 在同一新增编辑页核对两次反例，`objectId` 与 `editKey` 均为本批文件编号。按[专项条件](acceptance.md#不可丢失的专项条件)传原变更明细；执行器核实未使用来源、两次新提示及未发起状态，不要求主单草稿号。
+
+只有明确要求的 A4 草稿专项才用 `db:{template:"dmsA4Draft",stage:"bothBlank",fileCode,draftId,sourceDetailId}`，`objectId` 为 `draftId`。第二次改用 `onlySecond` 并传首轮返回的 `extracted.baselineId`；只在同一执行器会话、任务、账号及草稿下有效。两次预期拦截仍须各自登记写前断点和实际回执。
+
+B4.lineage 用 `db:{template:"dmsB4Lineage",fileCode}`；草稿专项 B5.reopen 用 `db:{template:"dmsB5Reopen",fileCode}`。两者 `objectId` 均为同一 UAT 文件编号。任务外使用 `verify_db_assertion` 时，账号必须能从本机配置或专用会话独立核实，不能临时替换。
 
 ## 从页面或动作找前置
 
@@ -19,16 +23,34 @@ B4.lineage 和 B5.reopen 分别用 `db:{template:"dmsB4Lineage",fileCode}`、`db
 | `dms.template_record_apply`、`dms.template_record_change` | 申请 `YzgsRgjI`、变更 `8W1RKB8A` |
 | `dms.doc_reissue`、`dms.file_print`、`dms.printed_codes`、`dms.file_issue` | 补发、打印、已打印条码 `yidayintiaoma`、文件发放 `wenjianfafang` |
 | `dms.file_recovery`、`dms.file_archive`、`dms.file_destroy` | 共用回收页 `wenjianhuishou`，按目标节点区分操作 |
-| `rms.application_config`、`rms.record_template`、`rms.record_apply` | 申请信息、记录模板、记录申请 |
+| `rms.application_config`、`rms.record_template`、`rms.combination_record`、`rms.record_apply` | 申请信息、记录模板、组合记录、记录申请 |
 | `rms.record_review`、`rms.record_approval`、`rms.record_receive`、`rms.record_return` | 审核、审批、领用 `jilulingyong`、交回 `jilujiaohui` |
 
 ## 前置复用与自动造数
 
 `resolve_prerequisites({module:"dms",targetNodeId:"dms.doc_new"})` 从最近上游查起，查到合格明细就跳过更远的前置。`REUSED` 表示命中；`AUTO_SEED` 只说明可编排，`seed.planned` 不计作已完成。`MANUAL_NEEDED` 需准备指定样本，`ADMIN_GAP` 由管理员补配置。此工具只读。
 
-用户授权范围包括上游写入和审批时，在专用或半自动的 `build_test_plan` 中加 `autoSeed:true`。仅 `test_task` 执行阶段可创建。当前已标定的上游是 `dms.doc_change_new`：若机构配置就绪，调用 T01 通过页面建单并审批。保存、发起、审批都走[自动留痕](operations.md)，首签用当前测试号，双签限本泳道授权的另一号（如 `yuan1 ↔ yuan2`），每槽键入 `1`。按机构、本批明细 ID、类型及状态重新核库后，导出 `changeNewDetailId`、`newFileCode` 和 `changeNewFileCode`。不以同表另一条匹配记录顶替，原单及已绑定样本沿用原链。
+用户明确授权新建、发起和审批上游变更时，才在适用的 `dedicated` 或 `assisted` 计划中加 `autoSeed:true`。定向快测看 `smoke.seedPlan.upstream`，清单看 `seedTargets`。只传这个开关时，只有执行时确实缺少合格数据，才按 `dms.doc_change_new` 的 T01 通过页面建单并审批。必要的明细保存、主单直接发起和审批分别核对[签名与回执](operations.md#gxp-电子签名输入协议)。按机构、本批明细 ID、类型及状态重新核库后，导出 `changeNewDetailId`、`newFileCode` 和 `changeNewFileCode`。不以同表另一条匹配记录顶替，原单及已绑定样本沿用原链。
 
-规划时看 `seed.recipes` 的角色、写入及 `gaps`。这些缺项只影响新建样本，不拦截已有合格数据的复用。执行后看 `reused`、`created`、`auditCount`（已确认的签名槽数）、`timings`（探测、造数、复核毫秒数）。每个上游在本次运行最多尝试一次，失败看 `blocked.nodeId`、脱敏截图与 `evidence`。回执未明时只查原批次，不用新计划重放。
+例如两条独立单人分支都缺同一条新增变更明细，服务先租用一对账号完成一次 T01。仅当同任务、站点、项目、应用、机构和查询条件一致，且直接前置已唯一核实时，其他分支才可复用导出值。按创建人或处理人筛选的数据不能跨账号借用；不得共享可编辑草稿。
+
+新清单授权范围还包括下游建单或审批时，在 `build_test_plan` 中同时传 `autoSeed:true` 和 `seedScope`。例如 `seedScope:{stages:["S01","S02","S03"],maxCreates:2}` 允许备出一条新增待 QA 的链。只列获准阶段；`maxCreates` 是全任务上限。按 `seedTargets[].chain.goal` 核对目标：
+
+| 前置与编辑 | 获准后从原标签继续 |
+|---|---|
+| S01 办结新增变更；S02 选入来源、录入新增并保存必要子行 | S03 发起新增至 QA、退回或重提；S04 新增生效 |
+| S05 的 `change` 只办结修订变更；S05 编辑阶段选入并保留未修改的甲 Y、乙 N | S06 发起修订至 QA、退回、重提或生效 |
+| S04 → S07 取记录来源或准备组合；S08 保存记录申请的两条明细 | S09 从原申请发起并核实办结，不另做文件修订 |
+
+S02、S05 编辑阶段和 S08 交接的是[原标签的编辑状态](acceptance.md#在原编辑页继续)，不把 `editing` 当作已存草稿、已发起或下一阶段授权。目标是待办时，核实唯一待办后停下，不提前审批。
+
+规划时看 `seed.recipes` 的角色、`allowed`、`creates`、`writes` 和 `gaps`。缺上游授权或剩余额度不足时，只读复用完整核实的样本；没有合格来源就记录阻塞，不扩大范围。可编辑单据和待办按任务、分支及阶段绑定。E7 会修订来源，必须独立备出整条链。
+
+E6.2、E6.3 要用能显示批号的检验记录。E6.5 的名称、规格和包装分别按成册或批包装记录核对。执行器要求同主件的 Y/N 双行都与目标类型一致；等级优先取该类型配置，缺失时可按机构读取唯一有效默认值。批号标签、类型或必填条件不符时保留具体缺口。不要用页记录替代其他类型，也不要把空字符串当成历史 SQL NULL。
+
+核对额度看任务的 `preparation.reservedCreates` 与 `maxCreates`，占用包含尚未完成的阶段。`preparation.created` 按已核实的备样阶段汇总，不能据此推断主单已发起，也不能凭零推断没有写入。旧记录没给占用数时查原流水。
+
+备样明细看 `reused`、`created`、`timings`（探测、造数、复核毫秒数）。`auditCount` 只计已确认的签名槽数；审批看 `approvals.agreed`、`approvals.returned` 和 `approvals.pending`。失败看 `blocked.nodeId`、`evidence` 和可用的脱敏截图。回执未明时只查原批次，不用新计划重放。
 
 ## DMS/RMS 高频表键名速查
 

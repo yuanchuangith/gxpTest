@@ -2,33 +2,63 @@
   "version": 1,
   "entries": [
     {
+      "module": "dms", "route": "wenjian-wodecaogao", "title": "文件-我的草稿",
+      "path": [], "container": "pageContainer_wenjian-wodecaogao",
+      "open": "candidate", "buttons": []
+    },
+    {
+      "module": "dms", "route": "wenjianxiuding", "title": "文件修订",
+      "path": [], "container": "pageContainer_wenjianxiuding",
+      "open": "candidate", "buttons": []
+    },
+    {
+      "module": "dms", "route": "lishiwenjian", "title": "历史文件",
+      "path": [], "container": "pageContainer_lishiwenjian",
+      "open": "candidate", "buttons": []
+    },
+    {
+      "module": "dms", "route": "lishiwenjiandaoru", "title": "历史文件导入",
+      "path": [], "container": "pageContainer_lishiwenjiandaoru",
+      "open": "candidate", "buttons": []
+    },
+    {
+      "module": "dms", "route": "linshiwenjianxinzeng", "title": "历史文件新增",
+      "path": [], "container": "pageContainer_linshiwenjianxinzeng",
+      "open": "candidate", "buttons": []
+    },
+    {
+      "module": "dms", "route": "lishixinzengliucheng", "title": "历史文件新增",
+      "path": [], "container": "pageContainer_lishixinzengliucheng",
+      "open": "candidate", "buttons": []
+    },
+    {
       "module": "dms", "route": "yishengxiaowenjian", "title": "已生效文件",
-      "path": ["文件","已生效文件"], "container": "pageContainer_yishengxiaowenjian",
+      "path": ["文件","文件列表","已生效文件"], "container": "pageContainer_yishengxiaowenjian",
       "open": "menu", "buttons": ["变更","新增","修订","分发信息调整"]
     },
     {
       "module": "dms", "route": "wenjianbiangengliucheng", "title": "文件变更申请流程",
-      "path": ["文件","已生效文件","变更"], "container": "pageContainer_wenjianbiangengliucheng",
+      "path": ["文件","文件列表","已生效文件","变更"], "container": "pageContainer_wenjianbiangengliucheng",
       "open": "menu", "buttons": ["新增","保存","发起"]
     },
     {
       "module": "dms", "route": "xinzengwenjianbiangeng", "title": "文件变更明细",
-      "path": ["文件","已生效文件","变更","新增"], "container": "pageContainer_xinzengwenjianbiangeng",
+      "path": ["文件","文件列表","已生效文件","变更","新增"], "container": "pageContainer_xinzengwenjianbiangeng",
       "open": "route", "buttons": ["保存"]
     },
     {
       "module": "dms", "route": "newdocument", "title": "文件新增流程",
-      "path": ["文件","已生效文件","新增"], "container": "pageContainer_newdocument",
+      "path": ["文件","文件列表","已生效文件","新增"], "container": "pageContainer_newdocument",
       "open": "menu", "buttons": ["保存","发起"]
     },
     {
       "module": "dms", "route": "documentreversion", "title": "文件修订流程",
-      "path": ["文件","已生效文件","修订"], "container": "pageContainer_documentreversion",
+      "path": ["文件","文件列表","已生效文件","修订"], "container": "pageContainer_documentreversion",
       "open": "menu", "buttons": ["保存","发起"]
     },
     {
       "module": "dms", "route": "wenjianbufaliucheng", "title": "文件补发信息调整申请流程",
-      "path": ["文件","已生效文件","分发信息调整"], "container": "pageContainer_wenjianbufaliucheng",
+      "path": ["文件","文件列表","已生效文件","分发信息调整"], "container": "pageContainer_wenjianbufaliucheng",
       "open": "menu", "buttons": ["新增","发起"], "aliases": ["fileReissue"]
     },
     {
@@ -78,8 +108,13 @@
     },
     {
       "module": "dms", "route": "wendang-wodedaiban", "title": "文件-我的待办",
-      "path": ["文件","我的待办"], "container": "pageContainer_wendang-wodedaiban",
+      "path": ["文件","流程审批","我的待办"], "container": "pageContainer_wendang-wodedaiban",
       "open": "menu", "buttons": [], "aliases": ["todo"]
+    },
+    {
+      "module": "rms", "route": "shuiyincelveliebiao", "title": "水印策略列表",
+      "path": ["记录","记录配置","水印策略"], "container": "pageContainer_shuiyincelveliebiao",
+      "open": "menu", "buttons": [], "aliases": ["watermark"]
     },
     {
       "module": "rms", "route": "jilushenqingxinxi", "title": "记录申请信息",
@@ -92,9 +127,14 @@
       "open": "route", "buttons": ["取消"]
     },
     {
+      "module": "rms", "route": "zuhejilupeizhiweihuliebiao", "title": "组合记录配置维护列表",
+      "path": ["记录","记录台账","组合记录配置维护列表"], "container": "pageContainer_zuhejilupeizhiweihuliebiao",
+      "open": "menu", "buttons": ["新增"]
+    },
+    {
       "module": "rms", "route": "zuhejilupeizhiweihu", "title": "组合记录配置维护",
-      "path": ["记录","记录配置","组合记录配置维护"], "container": "pageContainer_zuhejilupeizhiweihu",
-      "open": "menu", "buttons": ["新增","保存"]
+      "path": ["记录","记录台账","组合记录配置维护列表","新增"], "container": "pageContainer_zuhejilupeizhiweihu",
+      "open": "route", "buttons": ["保存"]
     },
     {
       "module": "rms", "route": "mobanjilu", "title": "模板记录",
@@ -103,18 +143,18 @@
     },
     {
       "module": "rms", "route": "dayinshenqing", "title": "记录使用申请",
-      "path": ["记录","记录使用申请","新增"], "container": "pageContainer_dayinshenqing",
+      "path": ["记录","记录申请","申请记录","记录使用申请"], "container": "pageContainer_dayinshenqing",
       "open": "menu", "buttons": ["新增","编辑","发起"], "aliases": ["recordApply"]
     },
     {
       "module": "rms", "route": "dayinshenqing_jiluwenjian", "title": "记录文件编辑",
-      "path": ["记录","记录使用申请","编辑"], "container": "pageContainer_dayinshenqing_jiluwenjian",
-      "open": "route", "buttons": ["保存"]
+      "path": ["记录","记录申请","申请记录","记录使用申请","编辑"], "container": "pageContainer_dayinshenqing_jiluwenjian",
+      "open": "route", "requiresRow": true, "buttons": ["保存"]
     },
     {
       "module": "rms", "route": "shenqingjilu", "title": "申请记录",
       "path": ["记录","记录申请","申请记录"], "container": "pageContainer_shenqingjilu",
-      "open": "menu", "buttons": ["复制"]
+      "open": "menu", "buttons": ["记录使用申请","复制"]
     },
     {
       "module": "rms", "route": "jilu-liuchengshenpi", "title": "记录-流程审批",

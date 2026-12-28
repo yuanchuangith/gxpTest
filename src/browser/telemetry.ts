@@ -29,7 +29,7 @@ export interface TelemetrySnapshot {
 }
 
 const privateText=/(?:pass(?:word|wd|phrase)|\bpwd\b|authorization|api[-_]?key|token|session(?:id|key)|cookie|csrf|secret|bearer\s|credentials?|request\s*body|postData|密码|口令|密钥|验证码|凭据|\beyJ[\w-]+\.[\w-]+)/i;
-const authPath=/(?:^|\/)(?:auth(?:entication)?|login|signin|oauth2?|captcha|verifycode|mfa|otp|token|refreshToken)(?:\/|$)/i;
+const authPath=/(?:^|\/)(?:auth(?:entication)?|login|signin|oauth2?|captcha|verifycode|mfa|otp|token|refreshToken|users\/(?:current|getcurrentuserinfo))(?:\/|$)/i;
 
 export function redact(text:string):string{
   const safe=text.replace(/(?:https?:\/\/[^/\s?#]+)/gi,'').replace(/[?#][^\s]*/g,'')

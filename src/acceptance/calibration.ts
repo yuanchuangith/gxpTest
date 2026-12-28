@@ -4,56 +4,50 @@ import { prepare } from '../engine/planner.js';
 import type { Assignment, Source } from './planner.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { Store } from '../storage/index.js';
-import { Learning, registryKey, type LearningScope } from '../map/learning.js';
-import { menuEntry } from '../map/menu.js';
+import { Learning, pageContainer, registryKey, type LearningScope } from '../map/learning.js';
+import { menuEntry, menuParent } from '../map/menu.js';
+import type { BusinessMapEngine } from '../map/resolver.js';
 import type { TableBinding } from '../adapters/task-table.js';
-
-const choices:Record<string,string>={
-  changeStrategy:'fileCodeStrategy',changeFileType:'fileType',changeChildLevel:'pageLevel'
-};
-
-// Only environment-approved values are candidates. A visible option is evidence
-// of availability, not authorization to choose it.
-function changeRules(cfg:Settings){
-  const fields=Object.values(cfg.extraFields).flat();
-  for(const [field,variable] of Object.entries(choices)){
-    if(cfg.vars[variable]?.trim())continue;
-    const values=new Set(fields.flatMap(s=>s.component===field&&s.action==='select'&&s.value&&!s.value.includes('{{')?[s.value]:[]));
-    if(field==='changeChildLevel'&&cfg.vars.pageDefault&&cfg.vars.pageLevels?.split(',').includes(cfg.vars.pageDefault))
-      values.add(cfg.vars.pageDefault);
-    if(!values.size)for(const code of Object.keys(cfg.browser.components[field]?.options??{}))values.add(code);
-    if(values.size===1)cfg.vars[variable]=[...values][0];
-  }
-  const route=cfg.workflow.change;
-  const outcomes=Object.entries(cfg.browser.components.changeApprovalResult?.options??{});
-  const code=(name:string)=>{
-    const found=outcomes.filter(([,label])=>label===name);
-    return found.length===1?found[0][0]:'';
-  };
-  route.approveResult||=code('同意');
-  route.returnResult||=code('退回');
-}
+import { calibrateWorkflow, choices } from '../workflow/calibration.js';
 
 export async function adaptivePlan(cfg:Settings,job:Assignment,data:Source){
   if(!job.plan||!job.branch.cases||job.assertions.length||job.aliasAssertions)
     throw new Blocked('此分支需要补充取证，不能仅按预编排路径结束');
-  if(job.branch.id==='B2.switch'){
-    changeRules(cfg);
-    const route=cfg.workflow.change;
-    // A configured node authorizes only its own named role and button. Never
-    // infer authority from a login, a co-signer or the first task in a grid.
-    for(const node of Object.values(route.nodes)){
-      if(!node.roles.every(r=>Object.hasOwn(cfg.browser.roles,r)))throw new Blocked('变更审批节点缺少已批准的测试角色');
-    }
-  }
-  const plan=await prepare(cfg,{suite:'acceptance',host:job.plan.host,executionMode:'dedicated',adaptive:true},
+  calibrateWorkflow(cfg);
+  const plan=await prepare(cfg,{suite:'acceptance',host:job.plan.host,executionMode:'dedicated',adaptive:true,draftTests:job.plan.draftTests},
     data,undefined,job.branch.cases);
+  if(job.seedInputs){
+    const provided=new Set(job.seedInputs.map(name=>'缺少测试参数：'+name));
+    plan.gaps=plan.gaps.filter(g=>!provided.has(g));
+  }
   plan.actions=job.plan.actions;
   return plan;
 }
 
 const menus:Record<string,string>={taskMonitor:'任务监控',todo:'我的待办',recordApplicationInfo:'记录申请信息'};
 type Navigation={menus:Record<string,string>;tables:Record<string,TableBinding>};
+
+// The checklist uses logical names. Bind them locally to the curated RMS
+// list and its blank detail, without learning selectors or expected values.
+export function recordRequestControls(controls:Settings['browser']['components'],maps:BusinessMapEngine){
+  const detail=menuEntry('jilushenqingxinxixinzeng','rms');
+  const list=detail&&menuParent(detail);
+  if(!detail||!list?.buttons.includes('新增')||!detail.buttons.includes('取消'))return;
+  const field=maps.getMap('rms').pages[detail.route]?.components.form_type_id;
+  if(!field?.selector)return;
+  controls.recordInfoAdd??={kind:'openForm',scope:pageContainer(list.route),label:'新增'};
+  // GXP can portal the configuration panel out of the route container. The
+  // stable field and the blank dialog title identify it, not the load order.
+  const control=':is('+field.selector+',[data-form-navigation-address="form_type_id"])';
+  // Some installations render their own title in the modal header.
+  const dialog='.ant-modal:visible:has(:text-is("新增")):has('+control+')';
+  const inline=pageContainer(detail.route)+':not(.ant-modal *):not(:has(.ant-modal:visible)):has('+control+')';
+  const blank=dialog+','+inline;
+  // Keep a persistent scope so assertHidden still works after cancellation.
+  const choice=control+':is(select,.ant-select),'+control+' :is(select,.ant-select)';
+  controls.recordApplicationType??={scope:'body',selector:':is('+blank+') :is('+choice+'):visible'};
+  controls.recordInfoCancel??={scope:blank,kind:'blankCancel'};
+}
 
 /** Keep dynamic menu and table hints local until an independent workflow receipt passes. */
 export function navigation(store:Store,scope:LearningScope,driver:BrowserDriver,components:Settings['browser']['components'],
@@ -67,8 +61,8 @@ export function navigation(store:Store,scope:LearningScope,driver:BrowserDriver,
   const fixed=new Set(Object.keys(components).filter(name=>components[name].taskColumns&&
     (name!=='completedTasks'||components[name].taskColumns!.result)));
   return {
-    async open(page:string){
-      const module=menuEntry(page)?.module??(scope.branchId.startsWith('E')?'rms':'dms');
+    async open(page:string,flow?:UiStep['flow']){
+      const module=flow?(flow==='recordApply'?'rms':'dms'):menuEntry(page)?.module??(scope.branchId.startsWith('E')?'rms':'dms');
       const label=menus[page]??menuEntry(page,module)?.title;
       const cache=learner.menu(scope,module,page,hit);
       const actual=await driver.openMenu(role,page,label,module,cache&&{

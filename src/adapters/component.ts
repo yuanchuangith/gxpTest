@@ -1,13 +1,23 @@
 import type { Frame, Locator, Page } from 'playwright';
 import { setTimeout as wait } from 'node:timers/promises';
 import { AssertionFailure, Blocked, type BrowserOptions, type UiStep } from '../types.js';
-import { one, quoted, readState, type Scope } from './dom.js';
+import { effectiveList, legacyList, maskedFields, MissingNavigation, MissingTarget, one, openFormButton,
+  quoted, readState, toolbarRadio, type Scope } from './dom.js';
 import { choose, chooseFile, fillControl, rowFor } from './form.js';
 import { readOptions } from './native-ui.js';
-import { collectChoices } from './options.js';
+import { collectChoices, type ChoiceSnapshot, withChoicePanel } from './options.js';
 
 type Spec = BrowserOptions['components'][string];
 export type OriginCheck = (url: string) => void;
+const navigation=(spec:Spec)=>!spec.frame&&(spec.kind==='openForm'||spec.kind==='menuItem');
+const oldDetailAdd=`[data-component-key='DcoumentInfoList'] button:text-is("新增"):not(tbody *)`;
+const detailAdd=`[data-component-key='DcoumentInfoList'] button:not(tbody *)`;
+const changeButtonNames:Record<string,RegExp>={
+  addChangeChild:/^\s*新\s*增\s*$/,
+  saveChangeChild:/^\s*(?:保\s*存|确\s*定)\s*$/,
+  saveChangeDetail:/^\s*(?:保\s*存|确\s*定)\s*$/,
+  submitChange:/^\s*发\s*起\s*$/
+};
 
 async function retry<T>(probe: () => Promise<T | undefined>, timeout: number) {
   const start = Date.now();
@@ -31,7 +41,10 @@ export async function scopeOf(page: Page, spec: Spec, config: BrowserOptions, ch
     check(nested.url());
     frame = nested;
   }
-  const scopeSelector = spec.scope || config.pageSelector;
+  // Older calibrations required two literal <button>s. Prefer the actual
+  // published parent when present, without rewriting local settings.
+  const scopeSelector = spec.kind==='openForm'&&spec.scope===legacyList&&
+    await frame.locator(effectiveList).filter({visible:true}).count()?effectiveList:spec.scope||config.pageSelector;
   const scope: Scope = scopeSelector
     ? await one(frame.locator(scopeSelector).filter({visible:true}),'当前页面范围',timeout)
     : frame;
@@ -39,12 +52,26 @@ export async function scopeOf(page: Page, spec: Spec, config: BrowserOptions, ch
 }
 
 function controlCandidates(scope: Scope, spec: Spec, key: string) {
+  // Ant buttons wrap their title in a span and insert a space between two
+  // Chinese characters. Match the whole button, never a child text node.
+  if(key==='addChangeDetail'&&(spec.selector===oldDetailAdd||spec.selector===detailAdd)){
+    const list=scope.locator('[data-component-key="DcoumentInfoList"],[controlid="DcoumentInfoList"]');
+    return [list.locator('button:not(tbody *,[role=row] *)').filter({visible:true,hasText:/^\s*新\s*增\s*$/})];
+  }
+  if(spec.kind==='changeButton'&&spec.selector&&Object.hasOwn(changeButtonNames,key))
+    return [scope.locator(spec.selector).filter({visible:true,hasText:changeButtonNames[key]})];
   if (spec.kind==='openForm') {
     if (!spec.scope || !spec.label || !['新增','变更'].includes(spec.label)) {
       throw new Blocked('打开表单必须限定已生效文件视图及“新增”或“变更”');
     }
-    const button = scope.locator('button:visible:not(tbody *,form *,[role=dialog] *)');
-    return [button.filter({hasText:new RegExp('^\\s*'+spec.label.split('').join('\\s*')+'\\s*$')})];
+    const name=new RegExp('^\\s*'+spec.label.split('').join('\\s*')+'\\s*$');
+    const button=scope.locator(openFormButton).and(scope.getByRole('button',{name}));
+    return [button.or(scope.locator(toolbarRadio)).filter({hasText:name,visible:true})];
+  }
+  if(spec.kind==='blankCancel'&&spec.scope){
+    const name=/^取\s*消$/;
+    const button=scope.locator('button[type=button]:not([data-write],[data-write] *,tbody *,[role=row] *)');
+    return [button.filter({hasText:name,visible:true}).and(scope.getByRole('button',{name}))];
   }
   if (spec.kind === 'menuItem' && spec.label) {
     const text = scope.getByText(spec.label,{exact:true}).filter({visible:true});
@@ -57,7 +84,6 @@ function controlCandidates(scope: Scope, spec: Spec, key: string) {
     ];
     if (['.pageContainer_top','.pageContainer_left'].includes(spec.scope ?? '')) {
       candidates.push(text.and(scope.locator(':not(button,button *,[role=button],[role=button] *,form *,tbody *,[role=dialog] *)')));
-      candidates.push(text);
     }
     return candidates;
   }
@@ -93,8 +119,13 @@ export class Component {
 
   static async resolve(page: Page, key: string, config: BrowserOptions, check: OriginCheck) {
     const spec: Spec = config.components[key] ?? {};
-    const {scope, frame} = await scopeOf(page, spec, config, check);
-    return new Component(frame,scope,spec,key,config.timeoutMs,check);
+    try{
+      const {scope, frame} = await scopeOf(page, spec, config, check);
+      return new Component(frame,scope,spec,key,config.timeoutMs,check);
+    }catch(error){
+      if(navigation(spec)&&error instanceof MissingTarget)throw new MissingNavigation(error.message);
+      throw error;
+    }
   }
 
   private async find() {
@@ -108,8 +139,16 @@ export class Component {
 
   async target() {
     const result = await retry(() => this.find(), this.timeout);
-    if (!result) throw new Blocked('组件未定位：' + this.key);
+    if(!result){
+      const reason='组件未定位：'+this.key;
+      if(navigation(this.spec))throw new MissingNavigation(reason);
+      throw new Blocked(reason);
+    }
     return result;
+  }
+
+  readySignal(){
+    return this.spec.readySelector?this.frame.locator(this.spec.readySelector).filter({visible:true}):undefined;
   }
 
   // This is only a wake-up signal. The caller still verifies the unique
@@ -128,13 +167,12 @@ export class Component {
   async businessTarget(optional=false) {
     const target=optional?await this.find():await this.target();
     if(!target)return;
-    if(await target.evaluate(el=>{
-      const protectedFields='input[type=password],input.gxpPassword,[autocomplete=username],[autocomplete=one-time-code],'+
-        '[autocomplete=current-password],[autocomplete=new-password],[name*="captcha" i],[placeholder*="验证码"],'+
+    if(await target.evaluate((el,masked)=>{
+      const protectedFields=masked+',[autocomplete=username],[name*="captcha" i],[placeholder*="验证码"],'+
         '.gui-signature,[data-private],[data-sensitive]';
       return !!el.closest(protectedFields)||!!el.querySelector(protectedFields)||
-        !!el.closest('form:has(input[type=password]),.ant-modal:has(input.gxpPassword),.layui-layer:has(.gui-signature)');
-    }))throw new Blocked('登录、留痕及敏感控件不能作为普通业务字段');
+        !!el.closest('form:has(input[type=password],input#pwd[name=password]),.ant-modal:has(input.gxpPassword),.layui-layer:has(.gui-signature)');
+    },maskedFields))throw new Blocked('登录、留痕及敏感控件不能作为普通业务字段');
     return target;
   }
 
@@ -151,7 +189,7 @@ export class Component {
     return state.value?.trim();
   }
 
-  async readChoices(picture?:()=>Promise<unknown>){
+  async readChoices(picture?:ChoiceSnapshot){
     return collectChoices((await this.businessTarget())!,this.frame,this.timeout,picture);
   }
 
@@ -163,6 +201,10 @@ export class Component {
     if (state.valueKind === 'unknown' || state.value === undefined) return;
     if (state.valueKind === 'label') {
       if (!state.visible && !state.value) return;
+      // ReviewType mounts its field label before the default radio group.
+      // Wait for a readable value; the label itself is not a choice.
+      if(this.key==='changeType'&&this.spec.options&&!state.options.length&&
+        !Object.values(this.spec.options).includes(state.value))return;
       return toCode(state.value,this.spec);
     }
     return state.value;
@@ -208,6 +250,8 @@ export class Component {
   }
 
   private async options(root: Locator, raw=false) {
+    if(raw&&await root.evaluate(n=>n.matches('select,.ant-select')||!!n.querySelector('select,.ant-select-selector')))
+      return collectChoices(root,this.frame,this.timeout);
     const current = await readState(root);
     const normalize=(o:{label:string;value?:string;disabled:boolean})=>{
       if(raw && o.value===undefined)
@@ -219,21 +263,14 @@ export class Component {
     }
     if (await root.evaluate(n => n.tagName === 'SELECT' || !!n.querySelector('select'))) return [];
     if(raw)return collectChoices(root,this.frame,this.timeout);
-    const selector = root.locator('.ant-select-selector');
-    if (!await selector.count()) throw new Blocked('没有可读取的选项控件：' + this.key);
-    const panel = this.frame.locator('.ant-select-dropdown:visible');
-    if (!await panel.count()) await selector.click();
-    try {
-      await one(panel, '下拉选项面板',this.timeout);
+    return withChoicePanel(root,this.frame,this.timeout,async panel=>{
       const text = panel.locator('.ant-select-item-option-content:visible');
       await text.first().or(panel.locator('.ant-empty:visible').first()).first()
         .waitFor({state:'visible',timeout:this.timeout});
       const {rows,partial}=await panel.evaluate(readOptions);
       if(partial)throw new Blocked('虚拟列表未读全，不能按当前可见选项判定');
       return rows.map(o=>normalize({...o,value:o.value??undefined}));
-    } finally {
-      if (await panel.isVisible()) await selector.press('Escape');
-    }
+    });
   }
 
   async assert(step: UiStep, seen: boolean) {
@@ -310,6 +347,32 @@ export class Component {
       case 'select':
         if (this.spec.kind==='filePicker') {
           return chooseFile(target,value!,this.frame,this.timeout,verify,this.spec.label,this.spec.readySelector);
+        }
+        // The new-change dialog can open with 文件新增 already selected
+        // and locked. Do not re-trigger a change event on that default.
+        if(this.key==='changeType'&&value==='fileAddition'){
+          const current=await retry(()=>this.current(),this.timeout);
+          if(current===value)return;
+          if(current===undefined)throw new Blocked('变更类型尚未加载，未选择或覆盖原值');
+        }
+        if(this.spec.kind==='changeChoice'){
+          // CdeJBste fills RiskLevel from the organisation's default after
+          // FormType changes. Its published label and value are identical.
+          // Leave a matching field alone, even when it has become read-only.
+          const level=this.key==='changeChildLevel';
+          if(level){
+            const initial=await retry(async()=>await this.current()||undefined,Math.min(this.timeout,1000));
+            if(initial===value)return;
+          }
+          const choices=await this.readChoices();
+          const selected=choices.filter(o=>o.value===value&&!o.disabled);
+          if(selected.length!==1||!selected[0].label||choices.filter(o=>o.label===selected[0].label).length!==1)
+            throw new Blocked('变更选项原码或显示名称不可用或不唯一：'+this.key);
+          await verify();
+          await choose(target,value!,selected[0].label,this.frame,this.timeout);
+          if(level&&!await retry(async()=>await this.current()===value||undefined,this.timeout))
+            throw new Blocked('记录等级与本批类型不一致，未保存子记录');
+          return;
         }
         return choose(target,value!,this.spec.options?.[value!] ?? value!,this.frame,this.timeout);
       case 'clear': {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Frame, Locator, Page } from 'playwright';
-import { errors } from 'playwright';
+import { executionAborted } from '../storage/diagnostics.js';
 import { Blocked, type BrowserOptions, type UiStep } from '../types.js';
 import { accountKey, assertAccountAllowed, filterAllowedAccounts, type AccountPolicy } from '../config.js';
 import { one, quoted } from './dom.js';
@@ -16,7 +16,7 @@ const member=common('member-picker'),department=common('department-tree'),table=
 const escape=(s:string)=>s.replace(/[.*+?^$()|[\]\\]/g,'\\$&');
 const exact=(s:string)=>new RegExp('^\\s*'+escape(s)+'\\s*$');
 const account=(s:string)=>new RegExp('^\\s*(?:'+escape(s)+'|[^()（）,，;；\\n]*[（(]'+escape(s)+
-  '[）)]|[^()（）,，;；\\n]*/'+escape(s)+')(?:\\s*\\(主\\))?\\s*$');
+  '[）)]|[^()（）,，;；\\n]*(?:\\(主\\))?/'+escape(s)+')(?:\\s*\\(主\\))?\\s*$');
 const visible={visible:true};
 const modals='.ant-modal:visible,.layui-layer:visible,[role=dialog]:visible:not(:has(.ant-modal))';
 
@@ -60,9 +60,18 @@ async function choosePosition(panel:Locator,id:string,timeout:number) {
   await panel.waitFor({state:'hidden',timeout});
 }
 
-async function identityText(frame:Frame,target:Locator,spec:Control){
+export async function identityText(frame:Frame,target:Locator,spec:Control){
   const result=spec.valueSelector?frame.locator(spec.valueSelector):target;
   return result.evaluate(el=>{
+    if(el.matches('.inbiz-EformMemberSelect')&&el.querySelector('.ant-select input[role=combobox]')){
+      // In multi-select the search field stays empty after selection. Read
+      // the tags, never a search string, placeholder or popup candidate.
+      const tags=[...el.querySelectorAll<HTMLElement>('.inbiz-MemberSelectTag,.inbiz-EformMemberSelect-inlineTag,'+
+        '.inbiz-EformMemberSelect-multiple-member')].filter(n=>n.getClientRects().length);
+      if(tags.length)return tags.map(t=>t.innerText.trim()).join(';');
+      if(!el.getAttribute('data-value')&&!el.querySelector('.ant-select-selection-item')&&
+         el.querySelector('.ant-select-selection-placeholder'))return '';
+    }
     const node=el as HTMLInputElement;
     const text=el.matches('input,select,textarea')?node.value:node.innerText;
     return (el.getAttribute('data-value')??text??'').trim();
@@ -72,23 +81,80 @@ export async function assertMember(frame:Frame,target:Locator,spec:Control,id:st
   if(!account(id).test(await identityText(frame,target,spec)))throw new Blocked('审批矩阵账号发生变化');
 }
 
+export function memberPresent(current:string){
+  return !!current.trim()&&!/^(请选择|选择人员|请选择人员)$/.test(current.trim());
+}
+export function alreadySelected(current:string,id:string,component?:string){
+  if(!memberPresent(current))return false;
+  if(account(id).test(current))return true;
+  throw new Blocked('审批矩阵已有其他选人，不覆盖'+(component?'：'+component:''));
+}
+
+/** The GXP member dropdown searches from its owning combobox. Enter in
+ * tags mode can commit arbitrary text, so only click an exact result. */
+async function pickInlineMember(frame:Frame,target:Locator,input:Locator,id:string,timeout:number,verify:Verify){
+  const open=frame.locator('.ant-select-dropdown:visible');
+  if(await open.count()||await input.inputValue())throw new Blocked('成员选择器已展开或已有搜索内容，不覆盖');
+  const selector=await one(target.locator('.ant-select-selector:visible'),'审批成员搜索框',timeout);
+  await verify();
+  await selector.click();
+  await input.fill(id);
+  const panel=await one(open,'审批成员列表',timeout);
+  const candidates=panel.locator('.inbiz-EformMemberSelect-DropdownItem:visible');
+  const matches=account(id);
+  const ours=()=>input.evaluate((el,expected)=>document.activeElement===el&&
+    (el as HTMLInputElement).value===expected&&el.getAttribute('aria-expanded')==='true',id);
+  let label:Locator;
+  try{
+    label=await one(candidates.locator(':scope > div[title]').filter({hasText:matches,visible:true}),
+      '审批栏完整账号 '+id,timeout);
+    await verify();
+    if(!matches.test((await label.innerText()).trim())||!matches.test(await label.getAttribute('title')??'')||
+       await candidates.and(frame.locator('.active')).count()||
+       await target.locator('.inbiz-MemberSelectTag:visible,.inbiz-EformMemberSelect-inlineTag:visible,'+
+         '.inbiz-EformMemberSelect-multiple-member:visible').count()||!await ours())
+      throw new Blocked('审批搜索目标、选中状态或所属搜索框不符，未选人');
+  }catch(error){
+    if(await open.count()===1&&await ours()){
+      await verify();
+      await input.press('Escape');
+    }
+    throw error;
+  }
+  await label.click();
+}
+
 /** All member callers use complete IDs. An optional label narrows, never relaxes, the ID match. */
 export async function selectIdentity(frame:Frame,target:Locator,spec:Control,id:string,timeout:number,
-  verify:Verify,exactLabel?:string,unit=false) {
+  verify:Verify,exactLabel?:string,unit=false,preserve=false) {
   if(!id.trim()||id.trim()!==id)throw new Blocked('请选择完整账号或部门路径');
   const defaults=unit?department:member;
   const matches=unit?exact(id):account(id);
   const read=()=>identityText(frame,target,spec);
   const current=await read();
-  if(matches.test(current))return;
+  if(preserve?alreadySelected(current,id):matches.test(current))return;
   const title=spec.picker?.dialog??defaults.dialog;
   const popup=dialog(frame,title);
   const panel=spec.kind==='member'||unit||spec.picker?popup:
     popup.or(frame.locator('.ant-select-dropdown:visible,.ant-popover:visible'));
   if(await panel.count())throw new Blocked('选择器已经打开，无法确认归属');
+  const inline=target.locator('.ant-select input.ant-select-selection-search-input[role=combobox]:visible');
+  if(preserve&&!unit&&!spec.picker&&!exactLabel&&await target.evaluate(n=>n.matches('.inbiz-EformMemberSelect'))&&
+     await inline.count()){
+    const input=await one(inline,'审批成员搜索框',timeout);
+    await pickInlineMember(frame,target,input,id,timeout,verify);
+    const position=dialog(frame,member.position);
+    await settle(async()=>{
+      if(await position.count())await choosePosition(position,id,timeout);
+      return !await panel.isVisible()&&matches.test(await read());
+    },timeout,'未回显唯一完整审批账号 '+id);
+    return;
+  }
   await verify();await target.click();
   await one(panel,'人员或部门选择器',timeout);
   const checkedBoxes=panel.locator('input[type=checkbox]:checked');
+  if(preserve&&await panel.locator('input:checked,[aria-checked=true]').count())
+    throw new Blocked('审批选择器已有选人，不覆盖');
   for(const box of await checkedBoxes.all()) await box.uncheck();
   await search(panel,unit?id.split('/').at(-1)!:id,spec,timeout);
   const direct=panel.getByText(matches).filter(visible);
@@ -117,9 +183,11 @@ export async function selectIdentity(frame:Frame,target:Locator,spec:Control,id:
 async function businessRow(root:Locator,frame:Frame,step:UiStep,timeout:number,selector=table.row){
   if(!step.value)throw new Blocked('缺少行定位键');
   let rows=root.locator(selector).filter(visible);
-  for(const value of [step.value,step.version,step.recordName]){
+  const byId=step.component==='addCombination'&&!!step.recordName;
+  if(byId)rows=rows.and(frame.locator('[data-row-key='+quoted(step.value)+']')).or(rows
+    .and(frame.locator(':not([data-row-key])')).filter({has:frame.getByText(step.value,{exact:true}).filter(visible)}));
+  for(const value of [byId?undefined:step.value,step.version,step.recordName])
     if(value)rows=rows.filter({has:frame.getByText(value,{exact:true}).filter(visible)});
-  }
   return one(rows,'业务明细行 '+step.component,timeout);
 }
 
@@ -131,7 +199,8 @@ export async function tableAction(frame:Frame,target:Locator,spec:Control,step:U
     const panel=dialog(frame,spec.picker.dialog);
     if(await panel.count())throw new Blocked('已有业务选择弹窗');
     await target.click();await one(panel,'业务选择弹窗',timeout);
-    await search(panel,step.value,spec,timeout);
+    const query=step.component==='addCombination'&&step.recordName?step.recordName:step.value;
+    await search(panel,query,spec,timeout);
     const row=await businessRow(panel,frame,step,timeout,spec.picker.result);
     if(step.version && !await row.getByText(/^(已生效|生效|effective)$/).filter(visible).count())
       throw new Blocked('未确认所选版本已生效');
@@ -146,16 +215,42 @@ export async function tableAction(frame:Frame,target:Locator,spec:Control,step:U
   }
   const row=await businessRow(target,frame,step,timeout,spec.picker?.result);
   if(step.action==='assertRow')return;
+  if(step.action!=='editRow'||!step.value.trim())throw new Blocked('缺少编辑行业务键');
   const tools=await one(row.locator(table.tools).filter(visible),'当前行操作菜单',timeout);
-  await tools.hover();
-  const edit=frame.locator('.ant-dropdown:visible,.ant-popover:visible,[role=menu]:visible')
-    .getByText(table.edit,{exact:true}).filter(visible);
-  const action=await one(edit,'当前行编辑',timeout);
-  await verify();await action.click();
+  const menus=frame.locator('.ant-dropdown:visible,.ant-popover:visible,'+
+    '[role=menu]:visible:not(.ant-dropdown *,.ant-popover *)')
+    .filter({has:frame.getByText(table.edit,{exact:true}).filter(visible)});
+  if(await menus.count())throw new Blocked('已有编辑菜单，不能确认所属业务行');
+  const anchor=await tools.elementHandle({timeout});
+  try{
+    await anchor.hover({timeout});
+    const menu=await one(menus,'本行业务菜单',timeout);
+    const action=await one(menu.getByText(table.edit,{exact:true}).filter(visible),'当前行编辑',timeout);
+    await verify();
+    if(await tools.count()!==1||!await tools.evaluate((n,old)=>n===old,anchor)||
+        !await menu.evaluate((el,owner)=>{
+          const parent=el.closest('tr,[role=row],[data-row-key]');
+          if(parent&&!parent.contains(owner))return false;
+          const trigger=owner.closest('[aria-controls],[aria-owns],[aria-describedby]');
+          if(!trigger)return true;
+          return ['aria-controls','aria-owns','aria-describedby'].some(k=>
+            trigger.getAttribute(k)?.split(/\s+/).some(id=>{
+              const hits=id&&document.querySelectorAll('#'+CSS.escape(id));
+              return hits&&hits.length===1&&el.contains(hits[0]);
+            }));
+        },anchor))throw new Blocked('编辑菜单不属于已核实的业务行');
+    const edit=await action.elementHandle({timeout});
+    try{
+      if(await edit.evaluate(n=>!!n.closest('[data-write],[aria-disabled=true],:disabled,'+
+          '.ant-dropdown-menu-item-disabled,button[type=submit],form button:not([type=button])')))
+        throw new Blocked('行编辑入口不可操作');
+      await edit.click({timeout});
+    }finally{await edit.dispose()}
+  }finally{await anchor.dispose()}
 }
 
 export type Audit={identity:{accountId:string;displayName?:string};value:string;dualSignAccounts?:readonly string[];
-  onConfirmed?:(slots:number)=>void};
+  running?:()=>boolean;onConfirmed?:(slots:number)=>void};
 export function allowedDualSignAccounts(policy?:AccountPolicy) {
   return filterAllowedAccounts(policy,policy?.dualSignAccounts??defaultDualSignAccounts).filter(id=>accountKey(id)!=='yuan');
 }
@@ -171,23 +266,76 @@ function auditModals(frame:Frame){
   return frame.locator(signature).filter({has:frame.locator('.ant-modal-title,.layui-layer-title')
     .filter({hasText:/电\s*子\s*签\s*名/})});
 }
-export async function auditPresent(page:Page,timeout=0,receipt?:Locator):Promise<boolean> {
-  const dialogs=page.frames().map(f=>auditModals(f).first());
-  if(!timeout)return (await Promise.all(dialogs.map(d=>d.isVisible()))).some(Boolean);
-  try{
-    const pending=dialogs.map(d=>d.waitFor({state:'visible',timeout}).then(()=>true));
-    if(receipt)pending.push(receipt.first().waitFor({state:'visible',timeout}).then(()=>false));
-    return await Promise.any(pending);
-  }catch(error){
-    // A modal can mount between Playwright's last polling interval and the deadline.
-    if(error instanceof AggregateError&&error.errors.every(e=>e instanceof errors.TimeoutError))return auditPresent(page);
-    throw error;
+export async function auditPresent(page:Page):Promise<boolean> {
+  return (await Promise.all(page.frames().map(frame=>auditModals(frame).first().isVisible()))).some(Boolean);
+}
+
+// A lookup is an independent, read-only hint. It must not append evidence,
+// change a checkpoint, navigate the page or trigger another business action.
+export type WriteSignal=Locator|(()=>Promise<boolean>)|{lookup:()=>Promise<boolean>};
+const ready=(signal:Locator|(()=>Promise<boolean>))=>typeof signal==='function'?signal():signal.first().isVisible();
+
+export function checkAuditActive(audit:Audit){
+  if(executionAborted()||audit.running&&!audit.running())
+    throw new Blocked('任务已暂停或中止，保留原写入断点，未继续签名');
+}
+
+/** One read-only wait per transition. A business-specific signal takes
+ * precedence over network hints; the owner still proves the actual write. */
+export async function waitForAudit(page:Page,audit:Audit,watch:ReceiptWatch,timeout:number,signal?:WriteSignal,used=0){
+  const deadline=performance.now()+timeout;
+  const field=signal&&!('lookup' in signal)?signal:undefined;
+  let stopped=false;
+  async function browser(){
+    let delay=20;
+    while(!stopped){
+      checkAuditActive(audit);
+      // Re-enumerate frames: a dialog can mount in a new iframe after validation.
+      const [dialog,received]=await Promise.all([auditPresent(page),field&&ready(field)]);
+      if(dialog)return true;
+      if(received&&!watch.awaitingCompletion)return false;
+      const remaining=deadline-performance.now();
+      if(remaining<=0){
+        if(field||watch.awaitingCompletion){
+          const phase=used?'电子签名确认后未等到后续签名或本单回执':'写入后未等到电子签名或本单回执';
+          throw new Blocked(phase+'，请核对原回执，禁止重放');
+        }
+        // The owning workflow still has to verify the original record via Look.
+        return false;
+      }
+      await wait(Math.min(remaining,delay));
+      delay=Math.min(150,delay*2);
+    }
+    return false;
   }
+  async function business(lookup:()=>Promise<boolean>,ui:Promise<boolean>){
+    // Ignore short-lived UI transitions. A slow Look read must never hide a
+    // signature, extend the browser deadline or produce evidence on its own.
+    let delay=200;
+    while(!stopped){
+      await wait(delay);
+      if(stopped||performance.now()>=deadline)return ui;
+      checkAuditActive(audit);
+      if(!watch.awaitingCompletion&&await lookup()&&!watch.awaitingCompletion){
+        if(stopped||performance.now()>=deadline)return ui;
+        return false;
+      }
+      delay=Math.min(delay*2,1000);
+    }
+    return ui;
+  }
+  try{
+    const ui=browser();
+    const probe=signal&&'lookup' in signal?Promise.race([ui,business(signal.lookup,ui)]):ui;
+    const dialog=await (signal?watch.wait(probe):watch.nextDialog(probe));
+    checkAuditActive(audit);
+    return dialog||await auditPresent(page);
+  }finally{stopped=true}
 }
 
 /** Count slots, not windows: one double dialog and two consecutive single dialogs both use the two slots. */
 export async function handleAudit(page:Page,activity:string|undefined,audit:Audit,timeout:number,verify:Verify,
-  origin:(url:string)=>void,receipt?:Locator,external?:ReceiptWatch) {
+  origin:(url:string)=>void,receipt?:WriteSignal,external?:ReceiptWatch) {
   const watch=external??await watchReceipt(page,origin);
   const {identity:{accountId},value,dualSignAccounts:pool=defaultDualSignAccounts}=audit;
   const locate=async()=>{
@@ -208,13 +356,15 @@ export async function handleAudit(page:Page,activity:string|undefined,audit:Audi
       let target:Awaited<ReturnType<typeof locate>>;
       let matchedState:AuditState|undefined;
       await settle(async()=>{
+        checkAuditActive(audit);
         target=await watch.wait(locate());
         if(!target)return false;
         const state=await target.panel.evaluate(readAudit,{accountId,pool,second});
         if(state.state==='authentication')throw new Blocked('登录、验证码或 MFA 需要本人完成');
         if(state.state==='excess')throw new Blocked('超出双签轮次，保留现场核对');
         if(state.state==='unmatched')throw new Blocked('电子签名的完整账号或控件不匹配');
-        if(state.state!=='matched')return false;
+        if(state.state!=='matched'||!state.buttons)return false;
+        if(state.buttons!==1)throw new Blocked('电子签名的确认按钮不唯一');
         if(!state.empty)throw new Blocked('审计输入框已有内容，不覆盖');
         matchedState=state;
         return true;
@@ -226,11 +376,13 @@ export async function handleAudit(page:Page,activity:string|undefined,audit:Audi
           throw new Blocked('弹窗不属于本批指定活动');
       }
       await verify();
+      checkAuditActive(audit);
       // A fresh modal can replace its predecessor in the very same render. Wait for
       // the original DOM node, not a locator which would re-resolve to the new one.
       const original=await panel.elementHandle({timeout});
-      const pending=receipt&&!await receipt.first().isVisible()?receipt:undefined;
       try{
+        const pending=receipt&&('lookup' in receipt||!await ready(receipt))?receipt:undefined;
+        checkAuditActive(audit);
         const slots=await confirmAudit(panel,accountId,{value,pool,second,timeout,preflight:matchedState,
           messages:frame.locator('[role=alert],.ant-form-item-explain-error,.ant-message-error,.layui-layer-msg,.error'),
           waitClosed:()=>watch.wait(original.waitForElementState('hidden',{timeout})),
@@ -239,13 +391,13 @@ export async function handleAudit(page:Page,activity:string|undefined,audit:Audi
             if(!current||current.frame!==frame||!await original.isVisible())
               throw new Blocked('审计弹窗已变化，未确认');
             await verify();
+            checkAuditActive(audit);
             watch.beginSignature();
           }});
         used+=slots;
         audit.onConfirmed?.(slots);
+        if(!await waitForAudit(page,audit,watch,timeout,pending,used))return;
       }finally{await original.dispose()}
-      const next=await watch.nextDialog(auditPresent(page,Math.min(timeout,500),pending));
-      if(!next&&!await auditPresent(page))return;
     }
     throw new Blocked('超出双签轮次，保留现场核对');
   }catch(error){

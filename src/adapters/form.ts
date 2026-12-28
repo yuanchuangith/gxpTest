@@ -2,6 +2,7 @@ import type { Frame, Locator } from 'playwright';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Blocked } from '../types.js';
 import { authFields, one, quoted } from './dom.js';
+import { withNewChoicePanel } from './options.js';
 
 function selfOrChild(root: Locator, css: string) {
   return root.locator(':scope:is(' + css + '),:is(' + css + ')');
@@ -78,15 +79,19 @@ export async function choose(root: Locator, value: string, label: string, frame:
   }
   const target = await one(selfOrChild(root,'.ant-select-selector, [role=combobox]:not(.ant-select-selection-search-input)')
     .filter({visible:true}),'下拉框',timeout);
-  await target.click();
-  const search = selfOrChild(root,'input[role=combobox]');
-  if (await search.count() === 1 && await search.isEditable()) await search.fill(label);
-  const panel = await one(frame.locator(
-    '.ant-select-dropdown:visible,.ant-tree-select-dropdown:visible,.ant-cascader-menus:visible'
-  ), '下拉面板',timeout);
-  const option = await one(panel.getByText(label,{exact:true}).filter({visible:true}),'可见选项',timeout);
-  await option.click();
-  if (await panel.isVisible()) await target.press('Escape');
+  const filter = async()=>{
+    const search = selfOrChild(root,'input[role=combobox]');
+    if (await search.count() !== 1 || !await search.isEditable()) return;
+    // DynamicListTable fetches its first page on open. Don't replace a
+    // matching row with the response to a second, debounced search.
+    const rows=frame.locator('.ant-select-dropdown:visible tbody');
+    if(await rows.getByText(label,{exact:true}).filter({visible:true}).count()===1)return;
+    await search.fill(label);
+  };
+  await withNewChoicePanel(target,frame,timeout,{label,search:filter},async panel=>{
+    const option = await one(panel.getByText(label,{exact:true}).filter({visible:true}),'可见选项',timeout);
+    await option.click();
+  });
 }
 
 /** DynamicListTable uses a row click to select and dismiss its single-choice picker. */
@@ -157,7 +162,7 @@ export async function searchTable(root:Locator,keys:{rowKey?:string;taskId?:stri
 
 /** Require exact row identity, never a prefix or a row index. */
 export async function rowFor(root: Locator, key: string, frame: Frame, timeout: number,
-  verify:()=>Promise<void>,filter=true) {
+  verify:()=>Promise<void>,filter:boolean|{instanceId:string}=true) {
   if (!key.trim()) throw new Blocked('未指定记录行标识');
   const row = root.locator('tr,[role=row]').filter({visible:true}).filter({
     has:frame.getByText(key,{exact:true})
@@ -168,7 +173,7 @@ export async function rowFor(root: Locator, key: string, frame: Frame, timeout: 
   const active = pager.locator('.ant-pagination-item-active');
   const busy = root.locator('.ant-spin-spinning:visible,[aria-busy=true]:visible');
   const deadline = Date.now() + timeout;
-  if(filter&&await searchTable(root,{rowKey:key},verify)){
+  if(filter&&await searchTable(root,filter===true?{rowKey:key}:filter,verify)){
     await match.first().waitFor({state:'visible',timeout}).catch(()=>{});
     await busy.first().waitFor({state:'hidden',timeout:Math.max(1,deadline-Date.now())});
     return one(match,'指定记录行',Math.max(1,deadline-Date.now()));

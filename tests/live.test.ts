@@ -26,17 +26,21 @@ it('真实无头 Chrome → CDP → 本机看板：按需更新，只看本批�
   const {Service}=await import('../src/daemon/service.js');
   const svc=new Service();
   const browser=await chromium.launch({channel:'chrome',headless:true});
+  const runId='run';
+  const driver=svc.driver.forLane(svc.config,undefined,runId);
+  const driving=new Set<string>();
   try{
-    const opened=await svc.driver.openTestBrowser('drafter');
+    const opened=await driver.openTestBrowser('drafter');
     expect(opened).toMatchObject({loggedIn:true,headless:true});
-    const identity=await svc.driver.session('drafter');
-    const source=svc.driver.livePage('yuan1');
+    const identity=await driver.session('drafter');
+    const source=svc.driver.livePage('yuan1',false,runId);
     if(!source||source==='hidden')throw new Error('测试专用页未就绪');
+    expect(svc.driver.livePage('yuan1',true,'other-run')).toBeUndefined();
     const now=new Date().toISOString();
-    const progress:Progress={id:'run',title:'隔离测试',host:'codex',mode:'dedicated',phase:'核对',status:'RUNNING',
+    const progress:Progress={id:runId,title:'隔离测试',host:'codex',mode:'dedicated',phase:'核对',status:'RUNNING',
       seq:1,started:now,updated:now,cases:[],counts:{},lines:[],metrics:{},evidence:[],object:'离线'};
-    const active={id:'run',sessions:{drafter:identity}};
-    Object.assign(svc,{active});
+    const active={id:runId,status:'RUNNING',sessions:{drafter:identity}};
+    Object.assign(svc,{active,driving});
     const commands:string[]=[];
     const ctx=source.context(),connect=ctx.newCDPSession.bind(ctx);
     vi.spyOn(ctx,'newCDPSession').mockImplementation(async target=>{
@@ -65,6 +69,11 @@ it('真实无头 Chrome → CDP → 本机看板：按需更新，只看本批�
       return r>200?'red':g>b?'green':'blue';
     });
     const wait={timeout:8000,interval:120};
+    // A waiting run knows its session, but does not own execution yet.
+    await viewer.getByText('等待当前账号进入业务页面').waitFor({timeout:8000});
+    expect(await image.getAttribute('src')).toBeNull();
+    expect(commands).toEqual([]);
+    driving.add(runId);
     await expect.poll(color,wait).toBe('green');
     expect(commands.filter(m=>m==='Page.startScreencast')).toHaveLength(1);
     await source.evaluate(()=>document.body.style.background='#144aca');
@@ -91,12 +100,18 @@ it('真实无头 Chrome → CDP → 本机看板：按需更新，只看本批�
     active.id='another';
     await viewer.getByText('等待当前账号进入业务页面').waitFor({timeout:8000});
     expect(await image.getAttribute('src')).toBeNull();
-    active.id='run';
+    active.id=runId;
+    await expect.poll(color,wait).toBe('green');
+    active.status='PAUSED';
+    await viewer.getByText('等待当前账号进入业务页面').waitFor({timeout:8000});
+    expect(await image.getAttribute('src')).toBeNull();
+    active.status='RUNNING';
     await expect.poll(color,wait).toBe('green');
     await viewer.close();
     await expect.poll(()=>commands.filter(m=>m==='Page.stopScreencast').length,wait)
       .toBe(commands.filter(m=>m==='Page.startScreencast').length);
   }finally{
+    driving.clear();
     Object.assign(svc,{active:undefined});
     await browser.close();await svc.handle({op:'stop'});
     server.closeAllConnections();server.close();

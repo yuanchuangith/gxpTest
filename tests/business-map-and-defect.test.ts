@@ -49,7 +49,7 @@ describe('完整业务地图与无数据自动造数求解', () => {
         options:before.pages.newdocument.components.FormType.options,events:[{eventName:'change'}]
       });
       const flow=engine.traceFlow({pageRoute:'fileReissue'});
-      expect(flow.target).toMatchObject({id:'dms.doc_reissue',menuPath:['文件','已生效文件','分发信息调整']});
+      expect(flow.target).toMatchObject({id:'dms.doc_reissue',menuPath:['文件','文件列表','已生效文件','分发信息调整']});
       expect(engine.traceFlow({module:'rms',pageRoute:'recordApply'}).target?.pageRoute).toBe('dayinshenqing');
     }finally{store.close();await rm(dir,{recursive:true,force:true})}
   });

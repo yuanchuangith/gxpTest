@@ -4,12 +4,43 @@
   "name": "GXP 文件与模板记录管理（DMS）",
   "description": "文件变更、新增、修订、补发、模板记录、打印及回收。归档与销毁共用文件回收页。",
   "pages": {
+    "wenjian-wodecaogao": {
+      "route": "wenjian-wodecaogao", "title": "文件-我的草稿",
+      "menuPath": [{ "action": "open", "component": "wenjian-wodecaogao" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
+    "wenjianxiuding": {
+      "route": "wenjianxiuding", "title": "文件修订",
+      "menuPath": [{ "action": "open", "component": "wenjianxiuding" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
+    "lishiwenjian": {
+      "route": "lishiwenjian", "title": "历史文件",
+      "menuPath": [{ "action": "open", "component": "lishiwenjian" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
+    "lishiwenjiandaoru": {
+      "route": "lishiwenjiandaoru", "title": "历史文件导入",
+      "menuPath": [{ "action": "open", "component": "lishiwenjiandaoru" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
+    "linshiwenjianxinzeng": {
+      "route": "linshiwenjianxinzeng", "title": "历史文件新增",
+      "menuPath": [{ "action": "open", "component": "linshiwenjianxinzeng" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
+    "lishixinzengliucheng": {
+      "route": "lishixinzengliucheng", "title": "历史文件新增",
+      "menuPath": [{ "action": "open", "component": "lishixinzengliucheng" }],
+      "components": {}, "actions": [], "source": "metadata"
+    },
     "yishengxiaowenjian": {
       "route": "yishengxiaowenjian",
       "title": "已生效文件",
       "smoke": { "nodeId": "dms.effective_files", "marker": "GxpSmartTables", "action": "L4S6YXnB" },
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "文件列表" },
         { "action": "click", "scope": ".pageContainer_left", "label": "已生效文件" }
       ],
       "components": {
@@ -29,6 +60,7 @@
       "smoke": { "nodeId": "dms.doc_change_new", "marker": "changeTitle", "action": "05ZVx0Cy" },
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "文件列表" },
         { "action": "click", "scope": ".pageContainer_left", "label": "已生效文件" },
         { "action": "click", "component": "openChange" }
       ],
@@ -44,7 +76,7 @@
           "key": "DcoumentInfoList",
           "label": "新增变更明细",
           "type": "button",
-          "selector": "[data-component-key='DcoumentInfoList'] button:text-is(\"新增\"):not(tbody *)",
+          "selector": "[data-component-key='DcoumentInfoList'] button:not(tbody *)",
           "scope": "[class*=\"pageContainer_wenjianbiangengliucheng--\"]:visible"
         },
         "DcoumentInfoList": {
@@ -155,6 +187,7 @@
       "smoke": { "nodeId": "dms.doc_new", "marker": "DocChangeDetailId", "action": "UnhVyDLx" },
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "文件列表" },
         { "action": "click", "scope": ".pageContainer_left", "label": "已生效文件" },
         { "action": "click", "component": "openNew" }
       ],
@@ -232,6 +265,7 @@
       "smoke": { "nodeId": "dms.doc_revision", "marker": "ChangeDetailsId", "action": "VNki5Sut" },
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "文件列表" },
         { "action": "click", "scope": ".pageContainer_left", "label": "已生效文件" },
         {
           "action": "click",
@@ -300,6 +334,7 @@
       "smoke": { "nodeId": "dms.doc_reissue", "marker": "DistributionUnList", "action": "iZGV7gXw" },
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "文件列表" },
         { "action": "click", "scope": ".pageContainer_left", "label": "已生效文件" },
         {
           "action": "click",
@@ -563,6 +598,7 @@
       "title": "文件-我的待办",
       "menuPath": [
         { "action": "click", "component": "fileMenu" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "流程审批" },
         { "action": "click", "scope": ".pageContainer_left", "label": "我的待办" }
       ],
       "components": {
@@ -671,7 +707,7 @@
       "module": "dms",
       "description": "T01 新建受控主件及两条页记录，按已标定流程审批，核对本批实例和待执行明细。",
       "pageRoute": "wenjianbiangengliucheng",
-      "menuPath": ["文件", "已生效文件", "变更"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "变更"],
       "role": "drafter",
       "actions": ["05ZVx0Cy", "FuVIZrQG"],
       "tables": ["gxp_dms_flow_document_change", "gxp_dms_document_change_detailed"],
@@ -712,7 +748,7 @@
       "module": "dms",
       "description": "从本次变更申请点新增，在当前弹窗核对变更类型和编号策略。",
       "pageRoute": "xinzengwenjianbiangeng",
-      "menuPath": ["文件", "已生效文件", "变更", "新增"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "变更", "新增"],
       "role": "drafter",
       "actions": ["AggCsXzX", "FfpapRdE"],
       "tables": ["gxp_dms_document_change_detailed"],
@@ -727,7 +763,7 @@
       "module": "dms",
       "description": "用变更明细新增，核实正文、审批与正式文件生效版本。",
       "pageRoute": "newdocument",
-      "menuPath": ["文件", "已生效文件", "新增"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "新增"],
       "role": "drafter",
       "actions": ["UnhVyDLx", "x3QippJQ", "aI0sWVQt", "P8SLZAeQ", "CdeJBste", "T59xSe8b", "RdnrbHhJ"],
       "tables": ["gxp_dms_flow_new_document", "gxp_dms_form", "gxp_dms_document"],
@@ -768,7 +804,7 @@
       "module": "dms",
       "description": "",
       "pageRoute": "yishengxiaowenjian",
-      "menuPath": ["文件", "已生效文件"],
+      "menuPath": ["文件", "文件列表", "已生效文件"],
       "role": "drafter",
       "actions": ["L4S6YXnB"],
       "tables": ["gxp_dms_document"],
@@ -796,7 +832,7 @@
       "module": "dms",
       "description": "按正式文件编号选中本批已办结的修订变更，核对主子版本链。",
       "pageRoute": "documentreversion",
-      "menuPath": ["文件", "已生效文件", "修订"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "修订"],
       "role": "drafter",
       "actions": ["VNki5Sut", "cmhMQ2ss", "illYsfrL", "1wq5UJlC", "vA5jV8BJ"],
       "tables": ["gxp_dms_flow_document_revision", "gxp_dms_form", "gxp_dms_document"],
@@ -831,7 +867,7 @@
       "module": "dms",
       "description": "用于模板记录申请的 DMS 来源，不等同于审批后的 RMS 模板记录。",
       "pageRoute": "newdocument",
-      "menuPath": ["文件", "已生效文件", "新增"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "新增"],
       "role": "drafter",
       "actions": [],
       "tables": ["gxp_dms_document"],
@@ -990,7 +1026,7 @@
       "module": "dms",
       "description": "文件或模板记录清单按授权选择。无暂存，发起后分别核对输入行与落账行，零份不要求打印任务。",
       "pageRoute": "wenjianbufaliucheng",
-      "menuPath": ["文件", "已生效文件", "分发信息调整"],
+      "menuPath": ["文件", "文件列表", "已生效文件", "分发信息调整"],
       "role": "drafter",
       "actions": ["iZGV7gXw"],
       "tables": [
@@ -1255,7 +1291,7 @@
       "module": "dms",
       "description": "按已标定流程节点及其角色打开唯一待办，逐项核对实例、节点、任务号、处理人、预览和结果。",
       "pageRoute": "wendang-wodedaiban",
-      "menuPath": ["文件", "我的待办"],
+      "menuPath": ["文件", "流程审批", "我的待办"],
       "role": "departmentReviewer",
       "actions": [],
       "tables": ["gxp_dms_flow_document_change", "gxp_dms_flow_new_document", "gxp_dms_flow_document_revision"],

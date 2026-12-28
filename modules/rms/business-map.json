@@ -4,6 +4,18 @@
   "name": "GXP 记录使用与台账（RMS）",
   "description": "记录模板与组合配置、记录使用申请、审批、打印、发放、领用、交回及收发平衡。",
   "pages": {
+    "shuiyincelveliebiao": {
+      "route": "shuiyincelveliebiao",
+      "title": "水印策略列表",
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录配置" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "水印策略" }
+      ],
+      "components": {},
+      "actions": [],
+      "source": "curated"
+    },
     "jilushenqingxinxi": {
       "route": "jilushenqingxinxi",
       "title": "记录申请信息",
@@ -62,14 +74,28 @@
       "actions": [{ "code": "wfMprIEx", "name": "隐藏记录类型禁选项" }],
       "source": "curated"
     },
+    "zuhejilupeizhiweihuliebiao": {
+      "route": "zuhejilupeizhiweihuliebiao",
+      "title": "组合记录配置维护列表",
+      "menuPath": [
+        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "记录台账" },
+        { "action": "click", "scope": ".pageContainer_left", "label": "组合记录配置维护列表" }
+      ],
+      "components": {
+        "GxpSmartTables_4ckzmo6n2ks": {
+          "key": "GxpSmartTables_4ckzmo6n2ks", "label": "组合记录配置维护列表", "type": "GxpSmartTables"
+        }
+      },
+      "actions": [{ "code": "iIWQuacK", "name": "组合记录配置维护列表" }, { "code": "r8N5HPhe", "name": "组合列表操作" }],
+      "source": "curated"
+    },
     "zuhejilupeizhiweihu": {
       "route": "zuhejilupeizhiweihu",
       "title": "组合记录配置维护",
       "smoke": { "nodeId": "rms.combination_record", "marker": "recordinfoTable", "action": "asL9Q6vH" },
       "menuPath": [
-        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
-        { "action": "click", "scope": ".pageContainer_left", "label": "记录配置" },
-        { "action": "click", "scope": ".pageContainer_left", "label": "组合记录配置维护" }
+        { "action": "open", "component": "zuhejilupeizhiweihu" }
       ],
       "components": {
         "recordinfoTable": {
@@ -101,8 +127,7 @@
       "title": "记录使用申请",
       "smoke": { "nodeId": "rms.record_apply", "marker": "FormTables_tq5v8vydte6", "action": "M7eIkGdT" },
       "menuPath": [
-        { "action": "click", "scope": ".pageContainer_top", "label": "记录" },
-        { "action": "click", "scope": ".pageContainer_left", "label": "记录使用申请" },
+        { "action": "open", "component": "dayinshenqing" },
         { "action": "wait", "component": "FormTables_tq5v8vydte6" }
       ],
       "components": {
@@ -425,7 +450,7 @@
       "module": "rms",
       "description": "按组合名称及 ID 复用授权组合；分开核对模板和页记录的三态原码、原件与组合副本。",
       "pageRoute": "zuhejilupeizhiweihu",
-      "menuPath": ["记录", "记录配置", "组合记录配置维护"],
+      "menuPath": ["记录", "记录台账", "组合记录配置维护列表", "新增"],
       "role": "drafter",
       "actions": ["asL9Q6vH", "9sCc3WyH"],
       "tables": ["gxp_rms_print_details", "gxp_rms_sys_combination_record"],
@@ -457,7 +482,7 @@
       "module": "rms",
       "description": "仅按本批指定的直接或组合来源申请。三态组合样板必须核对 Y、N、NULL 三个成员和复制链。",
       "pageRoute": "dayinshenqing",
-      "menuPath": ["记录", "记录使用申请", "新增"],
+      "menuPath": ["记录", "记录申请", "申请记录", "记录使用申请"],
       "role": "drafter",
       "actions": ["M7eIkGdT"],
       "tables": ["gxp_rms_print_details", "gxp_rms_print_apply"],
@@ -496,7 +521,7 @@
       "module": "rms",
       "description": "按本申请主键和明细版本编辑用途、份数、纸张与范围；禁止在其他申请行操作。",
       "pageRoute": "dayinshenqing_jiluwenjian",
-      "menuPath": ["记录", "记录使用申请", "编辑"],
+      "menuPath": ["记录", "记录申请", "申请记录", "记录使用申请", "编辑"],
       "role": "drafter",
       "actions": ["t1XGYIgM", "F6mCh4SY"],
       "tables": ["gxp_rms_print_details"],

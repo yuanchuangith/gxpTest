@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { submitWrite } from './contract.js';
 import { blank, changeActions, check, count, equal, field, file, flows, mentioned, newActions, one,
   optionalPicture, precondition, raw, revisionActions, rule, source, text, unique, type DmsRule } from './dms-proof.js';
 
@@ -16,11 +17,11 @@ const version=source.extend({sourceId:text,status:text});
 const member=field.extend({sourceId:text});
 const unchanged=z.record(raw).refine(o=>Object.keys(o).length>0);
 
-export const bRules:DmsRule[]=[
+export const bRules=(draftTests:boolean):DmsRule[]=>[
   rule({
     id:'B1.1.request',title:'记录申请信息新增：完整类型选项、顺序与名称',rule:'P-01',actions:['wfMprIEx'],
     procedure:['从记录 → 记录配置 → 记录申请信息打开空白新增弹窗，展开类型并记录完整列表和原码，包括尾项。','仅取消本次空白弹窗，不保存。'],
-    expect:'通用八类按顺序展示，无附录、混合记录、技能文件或额外占位项。禁选状态另按 P-04 判定。',
+    expect:'通用八类按顺序展示，无附录、混合记录、技能文件或额外占位项。禁选状态另按 P-04 判定；隐藏禁选项不等于满足八类可见。',
     facts:{choices:'按下拉顺序传完整 [{value:原码,label:实际名称}]，不得截断尾项',picture:'下拉完整选项取证位置'}
   },{choices:z.array(z.object({value:z.string(),label:z.string()})),picture:optionalPicture},f=>{
     equal(f.choices,options.map(([value,label])=>({value,label})),'记录申请信息类型选项、名称或顺序不符');
@@ -77,7 +78,7 @@ export const bRules:DmsRule[]=[
     id:'B1.4.templates',title:'模板记录与普通模板的可选范围',rule:'P-04',actions:['wfMprIEx','M7eIkGdT'],
     procedure:['在生效模板记录清单对比有效、失效模板记录和普通模板，打开记录申请信息新增下拉核验实际禁用状态。',
       '按原入口分别核对账户权限变更申请表与 SOP 模板，以及模板记录申请、变更、补发和清单入口。'],
-    expect:'仅有效模板记录可选。记录申请信息新增必须禁用模板记录和标识，保留原已知差异。',
+    expect:'仅有效模板记录可选。记录申请信息新增须显示并禁用模板记录和标识。发布动作的隐藏禁选项设置与 P-01 八类可见要求冲突，保留实际原码和禁用状态。',
     facts:{validId:'有效记录 ID',invalidId:'失效记录 ID',choices:'候选 [{id,type}]',disabled:'记录申请信息新增禁用原码数组',
       accountType:'账户权限申请表原码',sopType:'SOP 模板原码',entries:'可达的专用入口名数组（申请、变更、补发、清单）'}
   },{validId:text,invalidId:text,choices:z.array(z.object({id:text,type:text})),disabled:z.array(text),
@@ -100,7 +101,7 @@ export const bRules:DmsRule[]=[
     id:'B2.child',title:'SOP 子行独立、普通模板和模板正文复制',rule:'D-02',actions:newActions,
     procedure:['选入 SOP，核对主件不适用。甲页记录 Y 改普通模板再切回，乙 N 保持；核对附录和 SOP。','从“选择模板文件”复制正文，实际打开预览；只读核对本单各自的开关。'],
     expect:'主件、附录、普通模板隐藏且清值；切回不预选，模板正文不带权限，不影响乙。',
-    writes:['准备带两子记录的 SOP','复制模板正文并暂存'],
+    writes:['准备带两子记录的 SOP',draftTests?'复制模板正文并暂存':'复制模板正文并预览'],
     facts:{sop:'{visible,flag,type}',appendix:'同上',template:'同上',back:'同上',afterCopy:'同上',other:'乙当前原码',
       templateVersion:'模板正文版本标识',preview:'实际正文预览标记',marker:'独立模板标记'}
   },{sop:state,appendix:state,template:state,back:state,afterCopy:state,other:raw,templateVersion:text,preview:text,marker:text},f=>{
@@ -111,7 +112,7 @@ export const bRules:DmsRule[]=[
   }),
   ...flows.flatMap(flow=>['submit','resubmit'].map(kind=>rule({
     id:'B3.'+flow.key+(kind==='submit'?'Submit':'Resubmit'),title:flow.name+(kind==='submit'?'发起':'退回重提')+'：跨页漏选',rule:'D-05',
-    actions:[flow.base,flow.submit,'CdeJBste'],writes:['准备多页明细','暂存子行',...(kind==='resubmit'?['发起并退回']:[]),'尝试提交（预期拦截）'],
+    actions:[flow.base,flow.submit,'CdeJBste'],writes:['准备多页明细','暂存子行',...(kind==='resubmit'?[submitWrite(flow.key,'发起并退回','preserve')]:[]),submitWrite(flow.key,'尝试提交（预期拦截）','preserve')],
     procedure:['在'+flow.name+'准备多页受控明细，含正常未选、拟作废、已删行；核实末页目标编号，完成子窗保存后回首页。',
       kind==='submit'?'点发起一次。':'先用合法值发起并经许可节点退回，再令末页目标漏选，点重提一次。',
       '核实实际提示、提交前后流程位置，另取暂存/取消/退回和原各项校验记录。'],
@@ -142,7 +143,7 @@ export const bRules:DmsRule[]=[
   }),
   ...['existing','manual','rebuilt'].map((kind,i)=>rule({
     id:'B4.'+kind,title:['正式文件至变更再到流程','手建明细再选入','重建明细再选入'][i],rule:'D-03',actions:[...changeActions,'x3QippJQ','cmhMQ2ss'],
-    writes:['创建变更明细并办结','选入并暂存'],
+    writes:[submitWrite('change','创建变更明细并办结','preserve'),draftTests?'选入并暂存':'选入并核对原编辑页明细'],
     procedure:[['选有效主文件及未随主升版的子记录，保留真实各自版本。','在变更明细手建独立页记录。','先保留原明细，再按原入口重建记录行。'][i],
       '准备 Y、N、空三种来源。依次核对变更行和流程行：ref_id、copy_ref_id、行 ID、各自名称、正文、版本、状态、类型和开关。'],
     expect:'按本行来源独立复制，业务属性保留，流程与来源不是同一行。',
@@ -185,14 +186,15 @@ export const bRules:DmsRule[]=[
     equal(f.before,f.after,'重开后版本、来源或旁行改变');
   }),
   ...['main','child'].map((target,i)=>rule({
-    id:'B5.'+target,title:'修订'+(i?'可编辑拷贝行':'主件')+'换源、重开和退回',rule:'D-04',actions:revisionActions,
-    writes:['准备同编号不同版本','修订暂存','发起修订并退回'],
-    procedure:['选同编号两个版本，首选及真正换源均等回显再核对。使用含旧空值的版本。','改选、暂存、重开、退回再开。核对当前来源关联、编号、分发及原版和相邻行。'],
-    expect:'按精确版本初始化；同源重开保留改选值，不覆盖原版或同级行。',
+    id:'B5.'+target,title:'修订'+(i?'可编辑拷贝行':'主件')+(draftTests?'换源、重开和退回':'换源和退回'),rule:'D-04',actions:revisionActions,
+    writes:['准备同编号不同版本',...draftTests?['修订暂存']:[],submitWrite('revision','发起修订并退回','preserve')],
+    procedure:['选同编号两个版本，首选及真正换源均等回显再核对。使用含旧空值的版本。',
+      (draftTests?'改选、暂存、重开、退回再开。':'改选后从当前页直接发起，退回后只开原任务。')+'核对当前来源关联、编号、分发及原版和相邻行。'],
+    expect:'按精确版本初始化；'+(draftTests?'同源重开':'退回时')+'保留改选值，不覆盖原版或同级行。',
     facts:{origins:'两个来源 [{id,code,type,flag,version,fileId,versionId}]',selected:'首选及换源实际同结构两条',
-      changed:'改选原码',saved:'保存、重开和退回再开 [{sourceId,code,flag,distribution}]',distribution:'目标版本分发标识',before:'版本和旁行原码对象',after:'同结构复核'}
+      changed:'改选原码',saved:(draftTests?'保存、重开和退回再开各一次':'仅原退回任务一次')+' [{sourceId,code,flag,distribution}]',distribution:'目标版本分发标识',before:'版本和旁行原码对象',after:'同结构复核'}
   },{origins:z.array(source).length(2),selected:z.array(source).length(2),changed:z.enum(['Y','N']),
-    saved:z.array(z.object({sourceId:text,code:text,flag:raw,distribution:text})).length(3),distribution:text,before:unchanged,after:unchanged},f=>{
+    saved:z.array(z.object({sourceId:text,code:text,flag:raw,distribution:text})).length(draftTests?3:1),distribution:text,before:unchanged,after:unchanged},f=>{
     const [a,b]=f.origins;
     precondition(a.code===b.code&&a.version!==b.version&&a.id!==b.id&&(blank(a.flag)||blank(b.flag))&&f.changed!==b.flag,'缺换源或改选对照');
     equal(f.selected,f.origins,'选源串版或旧空值默认否');
@@ -201,7 +203,7 @@ export const bRules:DmsRule[]=[
   })),
   ...['child','main','blank'].map((target,i)=>rule({
     id:'B6.'+target,title:'逐份升版：'+['乙 N→Y 不能只升甲','主 Y→N 不能只升附录','旧空值补选'][i],rule:'D-06',actions:[...revisionActions,'T59xSe8b'],
-    writes:['准备修订','更新其他正文','尝试提交','更新目标正文并复验'],
+    writes:['准备修订','更新其他正文',submitWrite('revision','尝试提交','preserve'),submitWrite('revision','更新目标正文并复验','preserve')],
     procedure:[['乙 N 改 Y，仅升甲。','主件 Y 改 N，仅升附录。','旧空值补选 Y，先只升其他文件。'][i]+' 在原拦截点提交并核实提示。',
       '仅在确认未推进后更新目标本身，再核对当前工作版本和该项校验。'],
     expect:'仅其他文件更新仍指名拦截；目标自身更新后才可通过本项。',
@@ -214,7 +216,7 @@ export const bRules:DmsRule[]=[
     check(f.updated!==f.old&&f.updated!==f.otherAfter&&blank(f.remaining),'本行更新后仍触发该项或误用其他版本');
   })),
   rule({
-    id:'B6.unknown',title:'来源、工作版本不明以及同版不改',rule:'D-06',actions:revisionActions,writes:['尝试修订校验'],
+    id:'B6.unknown',title:'来源、工作版本不明以及同版不改',rule:'D-06',actions:revisionActions,writes:[submitWrite('revision','尝试修订校验','preserve')],
     procedure:['仅用已有授权的缺来源、缺工作版本测试样本分别尝试本项，不篡改数据。','旧值不变的同版行重复对照。'],
     expect:'来源或工作版本不明时不能作为新行放行；属性未改的同版行不另加升版要求。',
     facts:{attempts:'三条 {code,sourceId,workVersion,oldFlag,flag,advanced,upgradeMessage}，缺失的业务值传 null'}
@@ -247,7 +249,7 @@ export const bRules:DmsRule[]=[
   }),
   ...flows.map(flow=>rule({
     id:'B7.'+flow.key,title:flow.name+'待生效和正式生效逐行对照',rule:'D-07',actions:[flow.submit,'RdnrbHhJ'],
-    writes:['准备受控和 SOP 主子记录','发起并办结至生效'],
+    writes:['准备受控和 SOP 主子记录',submitWrite(flow.key,'发起并办结至生效','fill')],
     procedure:['按本批'+flow.name+'来源保存 SOP 主、受控主、甲乙和目标版本。分别在待生效及生效时查正式行。',
       '核对 data_source_id、文件、内容版、业务版、类型、属性；对照旧版、保留同版行和实际切换时间。'],
     expect:'各自来源、正文及属性独立；未生效不提前用新版，原版和同版行不变。',
@@ -285,7 +287,7 @@ export const bRules:DmsRule[]=[
   }),
   rule({
     id:'B23.drawing',title:'是否图纸空、否、是分别走原分支',rule:'D-02',actions:['x3QippJQ','aI0sWVQt'],
-    writes:['准备三种文件类型的新单','发起并审批至图纸分支'],
+    writes:['准备三种文件类型的新单',submitWrite('new','发起并审批至图纸分支','fill')],
     procedure:['分别选配置空、N、Y 的类型，核主表 is_drawing、流程变量 isdrawing 和批准后的实际节点。',
       '另留初始 allow_extend_edit 原码，不把图纸默认 N 套入扩展编辑。'],
     expect:'空、N 走培训生效日期确认；Y 走图纸路径。扩展编辑初始仍为空。',

@@ -1,16 +1,16 @@
 # 首次启用文件补发和记录使用申请
 
-明确要求执行时，已标定且无缺口的 Codex 和 Antigravity 专用样板用 `test_task({command:{action:"start",planId}})` 直接启动，返回 `runId` 和实时页。使用 `start_test_run` 或 CLI 登记的手动批次仍采用本人确认。整份测试全程清单使用[清单任务](ACCEPTANCE.md)。
+单版样板用 `build_test_plan({suite,importId,parameters})` 规划。计划编号在返回值的 `id` 字段。明确要求执行后，已标定且无缺口的专用样板用 `test_task({command:{action:"start",planId:plan.id}})` 启动，按返回的 `runId` 查进度和报告。原生样板按[独立观察](../skills/gxp-test/references/pilots.md#原生观察与流程回执)取 `traceId`。使用 `start_test_run` 或 CLI 登记的手动批次仍由本人确认。整份清单使用[清单任务](ACCEPTANCE.md)。
 
 在任一宿主里说「用 /gxp-test 只规划这份交接的文件补发，列出专用执行的标定缺口」，提供单版 Write 交接目录和本次对象、版本、单位、份数。只规划不会打开页面。核对 `executionMode`、`cases`、`gaps`。需要查看专用路径缺口时明确指定 `dedicated`。
 
 | 决定 | Codex | Antigravity |
 |---|---|---|
 | 已标定样板 | 常驻 Playwright 整批执行，`dedicated` | 同左 |
-| 指定原生，或独立的预览、排版和未标定场景 | IAB，`native` | 原生 browser 子代理 |
+| 用户明确指定内置浏览器 | IAB，`native` | 原生 browser 子代理 |
 | 无匹配，或版本、授权、依赖不符 | 停止并说明缺口 | 同左 |
 
-只有已有明确入口、页面特征、可核实账号和回执时才启用专用执行。未标定时不把一次原生探索变成写入授权。已有校准但版本变化时停止重核，不切换浏览器续做同一单据。固定套件的原 CLI 入口不变。两个样板仍按下方参数准备对象，不能启用 `autoSeed`。
+只有已有明确入口、页面特征、可核实账号和回执时才启用专用执行。未标定仍保留专用计划并列出缺口，不自行改用内置浏览器。已有校准但版本变化时停止重核，不切换浏览器续做同一单据。固定套件的原 CLI 入口不变。两个样板仍按下方参数准备对象，不能启用 `autoSeed`。
 
 ## 1. 选本次参数
 
@@ -81,7 +81,7 @@
 }
 ```
 
-这两个专用样板的自审需显式启用 `allowSelfReview:true` 并核对 `accountId`。样板沿用单路角色配置，只允许 `yuan1` 在获准节点自审。固定套件和清单无需启用自审即可自动留痕。首签用实际登录号；同窗或连窗第二签从策略允许的候选池中排除首签，本例限 `yuan1 ↔ yuan2`。省略 `dualSignAccounts` 时默认只有这两个账号，空数组表示没有候选，不能改用 `yuan`。留痕不改变审批角色。见[留痕规则](../skills/gxp-test/references/operations.md)。
+这两个专用样板的自审需显式启用 `allowSelfReview:true`。样板沿用单路角色配置；旧配置核对 `accountId`，启用 `selfReviewGrants` 后按该起草人、实际机构、流程、节点和角色逐项核对。固定套件和清单无需启用自审即可自动留痕。首签用实际登录号；同窗或连窗第二签从策略允许的候选池中排除首签，本例限 `yuan1 ↔ yuan2`。省略 `dualSignAccounts` 时默认只有这两个账号，空数组表示没有候选，不能改用 `yuan`。留痕不改变审批角色。见[留痕规则](../skills/gxp-test/references/operations.md)。
 
 1. `browser.identitySelector` 读出完整账号而非同名用户的展示名。`browser.roles.drafter.identity` 绑定 `yuan1`；`automation.accountId` 必须和实际会话相同。`recipients` 列出获准通知对象和所有部门全路径。`recipientControls` 分别为发起、各节点同意按钮提供页面上读取接收范围的控件键。同名控件在两个模块中定位不同时，在各自的 `calibrations` 条目内添加 `components` 覆盖，优先级高于通用 `browser.components`。
 2. `revision` 来自本次交接，`publishedDesignId` 来自 Look 当前动作发布版，`marker` 指向 `browser.components` 中唯一可见的版本页面特征。`browser.pages` 或 `navigation` 映射 `fileReissue`、`recordApply`、`taskMonitor`、`todo`。[菜单地图](../modules/common/menu-map.json)保留旧逻辑键：`fileReissue` 对应 `wenjianbufaliucheng`，`recordApply` 对应 `dayinshenqing`。`readySelector` 用于明确就绪，不能以固定等候代替页面状态。

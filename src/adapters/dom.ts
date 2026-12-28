@@ -1,11 +1,36 @@
-import type { Frame, Locator } from 'playwright';
+import { errors, type Frame, type Locator } from 'playwright';
 import { Blocked } from '../types.js';
 
 export type Scope = Frame | Locator;
 
+// InBiz wraps the entire list page in a form. Only these list headers
+// contain navigation actions; editable tables and row actions are separate.
+const tableHeader=':is(:is(.FormTables,.FormTables > form) > .GxpTableHead:not(.TableCoreOperation),'+
+  '.GxpSmartTables .SmartTablesHeader .buttonsDiv,.AdvancedTables .AdvancedTablesHeader .buttonsDiv)';
+export const toolbarPanels='.ant-popover,.ant-dropdown';
+const businessArea=':is(dialog,[role=dialog],[role=alertdialog],.ant-modal,.layui-layer,.ant-drawer,'+
+  toolbarPanels+',.TableBody,.TableCoreOperation,.ant-table-tbody,.ant-table-row,[role=row],[role=gridcell],'+
+  '[data-row-key],[aria-disabled=true],[data-write],[contenteditable]:not([contenteditable=false]))';
+const unavailable=':disabled,[aria-disabled=true],[data-write],:has([data-write]),'+businessArea+' *';
+const safeHeader=':not('+unavailable+','+
+  tableHeader+' :is(form,tbody,tr) *,:is([class^=pageContainer_],[class*=" pageContainer_"]) tbody *)';
+export const listToolbarButton=tableHeader+' button[type=button]'+safeHeader;
+// SmartTables can omit the empty .buttonsDiv when every action is folded.
+export const toolbarOverflow='.GxpSmartTables .SmartTablesHeader .right '+
+  'button[type=button]:has(.anticon-unordered-list,.anticon-more,[data-icon="unordered-list"],[data-icon="more"])'+safeHeader;
+// SmartTables uses Ant Radio.Button labels for its action strip. A radio
+// input in a data row or ordinary form is never a navigation action.
+export const toolbarRadio='.GxpSmartTables .SmartTablesHeader .buttonsDiv label.ant-radio-button-wrapper'+
+  ':not(.ant-radio-button-wrapper-disabled,[for],:has(:disabled,[aria-disabled=true],button,a,input:not([type=radio]),select,textarea))'+
+  ':has(input.ant-radio-button-input[type=radio])'+safeHeader;
+export const openFormButton='button:not(tbody *,form *,[type=submit],[type=reset],'+unavailable+'),'+listToolbarButton;
+export const effectiveList=':is([class~="pageContainer_yishengxiaowenjian"],[class^="pageContainer_yishengxiaowenjian--"],[class*=" pageContainer_yishengxiaowenjian--"])';
+export const legacyList='[class*="pageContainer_"]:visible:has(button:text-is("变更")):has(button:text-is("新增"))';
+
 // Masking is a display choice. Explicit authentication fields use the login flow.
 export const auditFields = 'input.gxpPassword,.gui-signature .password input';
-export const loginFields = '[autocomplete~=current-password],[autocomplete~=new-password],[autocomplete~=one-time-code]';
+export const loginFields = '[autocomplete~=current-password],[autocomplete~=new-password],[autocomplete~=one-time-code],'+
+  'input#pwd[name=password],form:has(input#pwd[name=password]) input#account,input#verificationCode';
 export const authFields = loginFields+','+auditFields;
 export const maskedFields = 'input[type=password],.ant-input-password input,' + authFields;
 
@@ -13,12 +38,17 @@ export function quoted(s: string): string {
   return '"' + s.replace(/["\\\x00-\x1f\x7f]/gu, ch => '\\' + ch.charCodeAt(0).toString(16) + ' ') + '"';
 }
 
+/** Only a missing locator before dispatch may qualify for menu discovery. */
+export class MissingTarget extends Blocked {}
+export class MissingNavigation extends MissingTarget {}
+
 /** For actions the target must be unique before Playwright's actionability waits. */
 export async function one(target: Locator, description: string, timeout: number): Promise<Locator> {
   const probe = target.first();
   try {
     await probe.waitFor({ state: 'attached', timeout });
-  } catch {
+  } catch (error) {
+    if(error instanceof errors.TimeoutError)throw new MissingTarget('未找到' + description);
     throw new Blocked('未找到' + description);
   }
   if (await target.count() !== 1) throw new Blocked(description + '不唯一，请限定页面、行或弹窗范围');

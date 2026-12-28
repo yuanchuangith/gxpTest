@@ -5,6 +5,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserOptions } from '../src/types.js';
+import type { Settings } from '../src/config.js';
 
 const role='drafter';
 const policy={allowedAccounts:['yuan1','yuan2'],excludedAccounts:['yuan']};
@@ -124,6 +125,43 @@ it('同一身份并发首次开页只登录一次、只用一个 profile，切�
   expect(driver.ready('approver').open).toBe(true);
   expect(state.submits).toBe(1);
 },30000);
+
+it('审批选人保护原标签：同号只读用独立页，不重登，不把新任务或重载后的同名单据当成原页',async()=>{
+  const {driver,sessions,state,baseUrl}=await site('yuan1');
+  const browser=sessions.config;
+  browser.components.changeTitle={selector:'#title'};
+  const config={browser,environment:'loopback',automation:policy} as Settings;
+  const owner=driver.forLane(config,undefined,'original');
+  await owner.openTestBrowser(role);
+  await owner.session(role,true);
+  const {page,context}=sessions.get(role);
+  const form='<main class="pageContainer_wenjianbiangengliucheng--01"><input id="title" value="S01-新增"></main>';
+  await page.locator('#app').evaluate((app,form)=>app.insertAdjacentHTML('beforeend',form),form);
+  const edit=await owner.bindEdit('S01','S01-新增');
+  const other=driver.forLane(config,undefined,'unrelated');
+  expect(other.hasBoundTab(role)).toBe(false);
+  await expect(other.openTestBrowser(role)).rejects.toThrow('保留原角色现场');
+  const resume=driver.forLane(config,undefined,'original');
+  expect(resume.hasBoundTab(role)).toBe(true);
+  const reader=driver.forLane(config,undefined,'read',true);
+  // Simulate the existing login cookie being recognized on a second page.
+  await context.route(baseUrl+'/',route=>route.fulfill({contentType:'text/html; charset=utf-8',
+    body:'<b id="user">yuan1</b><b id="org">机构</b><p>列表</p>'}));
+  expect(await reader.openTestBrowser(role)).toMatchObject({loggedIn:true,autoLoginAttempted:false,reused:true});
+  expect(context.pages()).toHaveLength(2);
+  expect(sessions.livePage('yuan1',false,'original')).toBe(page);
+  expect(sessions.livePage('yuan1',false,'read')).toBe(context.pages()[1]);
+  expect(resume.hasBoundTab(role)).toBe(false);
+  await reader.releaseReader();
+  expect(context.pages()).toEqual([page]);
+  await expect(reader.session(role)).rejects.toThrow('请先登录');
+  await resume.assertEdit(edit);
+  await page.locator('#title').fill('另一张单');
+  await expect(resume.assertEdit(edit)).rejects.toThrow('目标归属不一致');
+  await page.locator('main').evaluate((n,form)=>n.outerHTML=form,form);
+  await expect(resume.assertEdit(edit)).rejects.toThrow('原编辑页');
+  expect(state.submits).toBe(1);
+},20000);
 
 it.each(['/tasks','/#/tasks'])('被踢提示保留旧身份时只重登一次并恢复已核实路由 %s，有草稿不清退、不重登',async route=>{
   const {driver,sessions,state,baseUrl}=await site('yuan1');

@@ -33,10 +33,12 @@ export function planSmoke(config:Settings,maps:BusinessMapEngine,input:Request):
     const role=input.role??'drafter';
     if(!Object.hasOwn(config.browser.roles,role))throw new Blocked('未配置快测角色：'+role);
     const actions=action?[action]:[];
-    return {id,createdAt:new Date().toISOString(),suite:'smoke',host,executionMode:'native',action,actions,
+    const executionMode=input.executionMode??'dedicated';
+    const nativeRequested=executionMode==='native';
+    return {id,createdAt:new Date().toISOString(),suite:'smoke',host,executionMode,nativeRequested,action,actions,
       smoke:{module:'',page,nodeId:'',role,title:'PDF 预览排版',marker:'',tables:[],path:[],checkNode:''},
-      roles:[role],gaps:[],writes:[],targets:[],needed:[],
-      cases:[{id:'SMOKE',title:'原生浏览器核对 PDF 预览排版',role,actions,steps:[{action:'open',component:page}]}]};
+      roles:[role],gaps:nativeRequested?[]:['PDF 版式观察需原生模式，请明确指定 executionMode:native'],writes:[],targets:[],needed:[],
+      cases:[{id:'SMOKE',title:'核对 PDF 预览排版',role,actions,steps:[{action:'open',component:page}]}]};
   }
   const matches=maps.listModules().flatMap(module=>{
     const map=maps.getMap(module);
@@ -81,6 +83,7 @@ export function planSmoke(config:Settings,maps:BusinessMapEngine,input:Request):
   const writes=seedPlan.autoSeed?seedPlan.upstream.flatMap(n=>n.cases.map(id=>'按需造数并审批：'+n.nodeId+' / '+id)):[];
   const smoke={module,nodeId:node.id,role,page:meta.route,marker,checkNode,tables,path,title:meta.title||node.name,seedPlan};
   return {id,createdAt:new Date().toISOString(),suite:'smoke',host,executionMode,action,actions,smoke,roles:[role],
+    ...(executionMode==='native'?{nativeRequested:true}:{}),
     writes,gaps,targets:[],needed:[],cases:[{id:'SMOKE',title:smoke.title+' · 入口与数据快测',role,actions,steps:[
       {action:'db',check:'smokePrerequisites'},{action:'open',component:meta.route},
       {action:'assertVisible',component:marker},{action:'db',check:'smokeVerify'}

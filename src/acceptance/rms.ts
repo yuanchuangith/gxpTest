@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Blocked } from '../types.js';
-import type { Branch } from './contract.js';
+import { submitWrite, writePolicy, type AuthoredWrite, type Branch } from './contract.js';
 import { check, equal, pair, read, rowFacts, rowGuide, sameIds, settingsGuide, text,
   verifyPagination, verifyRefresh, verifyRows } from './rms-records.js';
 import { anomalies, denialModes, validation, verifyAnomaly, verifyDenial, verifyNoEdit,
@@ -10,13 +10,13 @@ export { RmsUnverified } from './rms-records.js';
 
 const apply='M7eIkGdT', group='asL9Q6vH', editor='t1XGYIgM', copy='Bk9ry46I', print='QoQK9XXr';
 const seed='仅在隔离机构按本批前缀选取唯一可用生效版；无合格样本时，按已授权的新增、审批、生效路径另备测试件。未生效、无权、身份不唯一就停。';
-const create='记录 → 记录使用申请 → 新增。填写本批申请理由，锁定新申请主键，核对明细为空。';
+const create='记录 → 记录申请 → 申请记录 → 记录使用申请 → 新增。填写本批申请理由，锁定新申请主键，核对明细为空。';
 const select='按行 ID、编号及业务版选入，区分各行的份数、纸张、范围、页码和用途；手改前抓取复制请求及全部落行。';
 const evidence='按当前机构和父单 ref_id 核对未删除的 gxp_rms_print_details、对应来源、内容标记及 gxp_rms_multiple_paper 归属。';
 const edit='在记录使用申请中精确定位本批明细，点编辑（FKBjgQcl），进入 dayinshenqing_jiluwenjian，查看 fixfileinfo 齿轮菜单。';
-const prepare='按需备生效样本（新增、发起及允许节点审批）';
+const prepare=submitWrite('new','按需备生效样本（新增、发起及允许节点审批）','preserve');
 const prepareApply='创建隔离申请并保存明细';
-const controls='记录 → 记录配置 → 组合记录配置维护，新增本批独立组合，禁止修改共享组合。';
+const controls='记录 → 记录台账 → 组合记录配置维护列表 → 新增。本批单独建组合，禁止修改共享组合。';
 const copyFacts={submittedInstance:'新申请的流程实例号，未发起为 null',links:'[{id:新行ID,copyFrom:copy_from_id}]'};
 const result='每个有效来源恰好一行；Y 的复制请求锁来源版、JSON 与独立副本一致，N/NULL 保留原件且无副本；打印配置与原入口逐行相符。';
 const attachment='字段 {detailId,fileId,versionId,marker,fix}，fix 原样保留 JSON 或 null。';
@@ -27,9 +27,9 @@ const caseRules:Record<string,string>={
   'E10.1':'R-09','E10.2':'R-10'
 };
 function branch(itemId:string,suffix:string,title:string,actions:string[],procedure:string[],expect:string,
-                writes:string[],facts:Branch['facts'],extra:Partial<Branch>={}):Branch {
+                writes:AuthoredWrite[],facts:Branch['facts'],extra:Partial<Branch>={}):Branch {
   return {itemId,id:itemId+'.'+suffix,title,role:'drafter',actions,rules:[caseRules[itemId]],
-    procedure,expect,writes,facts,...extra};
+    procedure,expect,...writePolicy(writes),facts,...extra};
 }
 
 function applicationCases():Branch[] {
@@ -103,7 +103,8 @@ function editCases():Branch[] {
         permissions:'[{phase:init，撤权另含click，回写撤权另含callback,account,canEdit:原业务编辑权布尔值}]',
         controls:'失权时可见的文件操作名数组',dispatched:'实际派发的扩展操作名数组，如 extendEdit、writeBack',
         ordinary:'普通打印字段保存提示数组，不涉及填 []'
-      },{role:kind==='readOnly'?'readOnly':kind==='unauthorized'?'unauthorized':'drafter'}));
+      },{role:kind==='readOnly'?'readOnly':kind==='unauthorized'?'unauthorized':'drafter',
+        ...!ordinary&&!revoke?{observationOnly:true}:{}}));
   }
   for (const [kind,label] of Object.entries(anomalies)) {
     cases.push(branch('E5.3',kind,label+'时的关联保护',[apply,editor],[
@@ -141,7 +142,7 @@ function savingCases():Branch[] {
       '只改 '+rule.field+' 为「'+(rule.bad||'空')+'」，在 '+rule.event+' 触发，记录新提示、该单状态及实例。意外提交或回执不明立即停。',
       '拦截已证实后只恢复为「'+rule.good+'」，复测同一校验点，核回执与存值。'
     ],'非法值命中本项校验，原状态和实例不动；恢复合法值后可继续，不因副本状态变化而豁免。',[
-      prepare,prepareApply,...(isSubmit?['按条件发起独立测试申请并核回执']:[])
+      prepare,prepareApply,...(isSubmit?[submitWrite('recordApply','按条件发起独立测试申请并核回执','preserve')]:[])
     ],{
       trials:'数组，每项 {mode:'+(rule.id==='empty'?'empty':'N/Y0/Y1')+',flag:Y/N/null,version:文档版本,recordId:父单ID,event:'+rule.event+
         ',field:'+rule.field+',invalid,corrected,message,baseline:原状态,afterInvalid,instanceBefore,instanceAfter,correctedReceipt,correctedValue,context}。实例无值用 null，其余字段值取界面字符串；context={visible:字段可见布尔值,'+extra[rule.item]+'}'
@@ -159,7 +160,8 @@ function refreshCases():Branch[] {
       '走独立 DMS 修订流程，按授权完成需要的审批与预览。待生效先核组合和旧申请；实际生效后锁定一次事件和关联成员的复制请求，再取组合及旧申请。',
       '从更新后组合新建一张申请，插入后先采证，不覆盖旧申请。',evidence
     ],'待生效不刷新；生效只更新原成员一次并保留配置。Y 从新正式版取得独立副本，新申请再独立复制；N 清旧 JSON 使用新原件。旧申请不变。',[
-      prepare,'建立独立组合及已提交申请','修订、发起和允许节点审批','生效后另建申请并选入'
+      prepare,submitWrite('recordApply','建立独立组合及已提交申请','preserve'),
+      submitWrite('revision','修订、发起和允许节点审批','preserve'),'生效后另建申请并选入'
     ],{
       oldSource:'旧正式版 {code,version,type,selection,flag,fileId,versionId,marker,effectiveDate,level}',newSource:'新正式版，结构同 oldSource',
       before:'原组合成员，按结果行填写，另含 effectiveDate、level。'+rowGuide+settingsGuide,
@@ -184,7 +186,8 @@ function printingCases():Branch[] {
         '记录 → 记录台账 → 记录打印。打印前从同一申请记录纸张与范围原码、实际配置的正文页码；按方向、份数、多纸张、签批和变更页预排输出顺序与逐页尺寸，不用输出反推。核实打印资格和预览正文；未确认 Microsoft Print to PDF 独占通道时严禁触发作业。禁止实体打印、改默认设备、自动补打和绕过预览。',
         '按设备指引取得实际业务输出和本机回执；从作业读取实打纸张、范围和正文页码，从 PDF 逐页核标记及尺寸，核对申请原关联未变化。若旧版本已禁止打印，保留限制，不以新版替代。'
       ],'只打印关联文件或对应转档。纸张和打印范围原码、正文页序、附页、水印和份数匹配打印前基线；每页纸张宽高与方向一致（各边误差不超过 1 mm），原申请不变，不新增编辑权。',[
-        prepare,'按需准备独立可打印申请、发起与允许节点审批',...(stage==='after'?['按需修订本批测试件、发起与允许节点审批']:[]),
+        prepare,submitWrite('recordApply','按需准备独立可打印申请、发起与允许节点审批','preserve'),
+        ...(stage==='after'?[submitWrite('revision','按需修订本批测试件、发起与允许节点审批','preserve')]:[]),
         '仅 Microsoft Print to PDF，结果限当前任务目录'
       ],{
         apply:'原申请行。'+attachment+'另带 flag、incident、revision:文档版号、stage:'+stage+'、expected:{capturedAt:打印前带时区 ISO 时间,paper:配置纸张原码,range:配置范围原码,pages:正文页码数字数组,watermark:预期水印,sheets:[{marker:预排页标记,widthMm,heightMm}]}，同设备输入。',
@@ -221,7 +224,7 @@ function otherCases():Branch[] {
     const actions=copying?[copy,apply]:kind==='config'?[group]:kind==='group'?[group,apply]:[apply];
     const step=copying?'选本批已办记录，仅复制不发起。':kind==='config'?controls:create;
     const operation=copying?'记录复制结果后保留，不发起。':select;
-    const writes=copying?['按需备本批原申请、发起和允许节点审批','仅复制，不发起']:
+    const writes=copying?[submitWrite('recordApply','按需备本批原申请、发起和允许节点审批','preserve'),'仅复制，不发起']:
       [prepare,kind==='config'?'保存测试组合':prepareApply];
     cases.push(branch('E10.1',kind,'Type 5 正文来源 · '+label,actions,[
       seed,'选 doc_id 可追到生效受控件、模板专用正文与受控件正文标记不同的 Y。'+label+'入口核对原版本。',step,operation,evidence

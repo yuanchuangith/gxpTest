@@ -7,21 +7,39 @@ import { Blocked, type BrowserOptions } from '../types.js';
 
 type Waiter={
   accounts:string[]; owner:string; start:()=>void;
+  exclusive:boolean; keys:Set<string>; blockedBy?:string; reason?:string;
 };
 
 /** Overlapping requests keep FIFO order. Unrelated accounts never wait on a busy lane. */
 export class AccountLeasePool {
   private readonly held=new Map<string,string>();
+  private readonly running=new Set<Waiter>();
   private readonly waiting:Waiter[]=[];
 
-  constructor(private readonly policy?:AccountPolicy){}
+  constructor(private readonly policy?:AccountPolicy,private readonly onChange?:()=>void){}
 
   snapshot(){
     return {held:[...this.held].map(([account,owner])=>({account,owner})),
       waiting:this.waiting.map(({owner,accounts})=>({owner,accounts:[...accounts]}))};
   }
 
-  async acquire(accounts:readonly string[],owner:string,signal?:AbortSignal):Promise<()=>void>{
+  queue(){
+    return this.waiting.map(({owner,blockedBy,reason})=>({id:owner,blockedBy,reason:reason??'等待账号租约'}));
+  }
+
+  /** A form can reveal a record or workflow number only after navigation.
+   * Never wait on a second owner's form while holding an open one ourselves. */
+  claim(owner:string,keys:readonly string[]){
+    const active=[...this.running];
+    const current=active.find(w=>w.owner===owner);
+    if(!current)throw new Blocked('当前分支未持有账号租约，不能认领原单或待办');
+    if(active.some(w=>w!==current&&keys.some(key=>w.keys.has(key))))
+      throw new Blocked('原单或待办仍由其他分支使用，保留现场，等待原任务释放后再核对');
+    for(const key of keys)current.keys.add(key);
+  }
+
+  async acquire(accounts:readonly string[],owner:string,signal?:AbortSignal,
+    options:{exclusive?:boolean;keys?:string[]}={}):Promise<()=>void>{
     const ids=[...new Set(accounts.map(accountKey))].sort();
     if(!owner.trim()||!ids.length)throw new Blocked('租约必须指定任务和测试账号');
     for(const id of ids){
@@ -29,19 +47,23 @@ export class AccountLeasePool {
       assertAccountAllowed(this.policy,id,'租约');
     }
     return new Promise((resolve,reject)=>{
+      if([...this.running,...this.waiting].some(w=>w.owner===owner))
+        throw new Blocked('当前分支已有租约请求');
       const cancel=()=>{
         const at=this.waiting.indexOf(request);
         if(at!==-1)this.waiting.splice(at,1);
         reject(new Blocked('已取消等待账号租约'));
         this.dispatch();
       };
-      const request:Waiter={accounts:ids,owner,start:()=>{
+      const request:Waiter={accounts:ids,owner,exclusive:!!options.exclusive,keys:new Set(options.keys),start:()=>{
         signal?.removeEventListener('abort',cancel);
+        this.running.add(request);
         for(const id of ids)this.held.set(id,owner);
         let released=false;
         resolve(()=>{
           if(released)return;
           released=true;
+          this.running.delete(request);
           for(const id of ids)this.held.delete(id);
           this.dispatch();
         });
@@ -54,15 +76,26 @@ export class AccountLeasePool {
   }
 
   private dispatch(){
-    const busy=new Set(this.held.keys());
+    // An earlier *waiting* pair or exclusive operation also has priority.
+    // Never hold a partial set of accounts while waiting for the rest.
+    const earlier=[...this.running];
+    const capacity=this.policy?.parallel?.maxConcurrency??Infinity;
     for(let i=0;i<this.waiting.length;){
       const request=this.waiting[i];
-      const blocked=request.accounts.some(id=>busy.has(id));
-      for(const id of request.accounts)busy.add(id);
-      if(blocked){i++;continue}
+      const conflict=earlier.find(w=>w.exclusive||request.exclusive||
+        w.accounts.some(id=>request.accounts.includes(id))||[...w.keys].some(key=>request.keys.has(key)));
+      earlier.push(request);
+      if(conflict||this.running.size>=capacity){
+        request.blockedBy=conflict?.owner;
+        request.reason=!conflict?'等待并发名额':conflict.exclusive||request.exclusive?'等待独占操作':
+          conflict.accounts.some(id=>request.accounts.includes(id))?'等待账号租约':'等待原单或待办';
+        i++;
+        continue;
+      }
       this.waiting.splice(i,1);
       request.start();
     }
+    this.onChange?.();
   }
 }
 

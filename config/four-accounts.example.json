@@ -1,0 +1,31 @@
+{
+  "automation": {
+    "allowSelfReview": true,
+    "accountId": "yuan1",
+    "selfReviewGrants": [],
+    "allowedAccounts": ["yuan1", "yuan2", "yuan3", "yuan4"],
+    "excludedAccounts": ["yuan"],
+    "dualSignAccounts": ["yuan1", "yuan2"],
+    "parallel": {
+      "maxConcurrency": 4,
+      "singleRoles": {
+        "yuan1": ["drafter"],
+        "yuan2": ["drafter", "departmentReviewer", "relatedReviewer", "qaReviewer", "approver", "trainingReviewer", "qaConfirm", "effectiveConfirm"],
+        "yuan3": ["drafter"],
+        "yuan4": ["drafter", "departmentReviewer", "relatedReviewer", "qaReviewer", "approver", "trainingReviewer", "qaConfirm", "effectiveConfirm"]
+      },
+      "lanes": [
+        {
+          "id": "W1", "prefix": "W1-",
+          "drafter": "yuan1", "reviewer": "yuan2",
+          "dualSignAccounts": ["yuan1", "yuan2"]
+        },
+        {
+          "id": "W2", "prefix": "W2-",
+          "drafter": "yuan3", "reviewer": "yuan4",
+          "dualSignAccounts": ["yuan3", "yuan4"]
+        }
+      ]
+    }
+  }
+}

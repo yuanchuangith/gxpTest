@@ -1,10 +1,12 @@
 import type { BrowserDriver } from '../browser/index.js';
+import { navigatePage } from '../browser/navigation.js';
+import type { Settings } from '../config.js';
 import { Blocked, type UiStep } from '../types.js';
 
 type DraftDriver = Pick<BrowserDriver,'visiblePages'|'inspect'|'execute'|'executeBatch'>;
 
 // A bounded preview of T01. No user-provided selectors, arbitrary steps, uploads or saves.
-export async function prepareChangeDraft(driver:DraftDriver, batch:string){
+export async function prepareChangeDraft(driver:DraftDriver, batch:string,config?:Settings){
   const start=performance.now();
   const role='drafter';
   const pages=await driver.visiblePages(role);
@@ -27,7 +29,9 @@ export async function prepareChangeDraft(driver:DraftDriver, batch:string){
     locateMs+=run.ms-run.fillMs-run.verifyMs;
   };
   const click=(component:string)=>driver.execute(role,{action:'click',component});
-  if(!parent){
+  if(!parent&&config){
+    await navigatePage(driver,config,role,'wenjianbiangengliucheng',{module:'dms'});
+  }else if(!parent){
     if(has('workbench'))await click('fileMenu');
     await click('openChange');
   }

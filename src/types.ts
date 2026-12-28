@@ -6,15 +6,18 @@ export const key = z.string().min(1).max(160).regex(/^[\w.:-]+$/).refine(
   s => !['__proto__','constructor','prototype','.','..'].includes(s), '标识不合法');
 export const guardSchema = z.object({component:key,value:z.string().min(1)}).strict();
 export type Guard = z.infer<typeof guardSchema>;
+export const flowName=z.enum(['change','new','revision','reissue','recordApply']);
 export const uiSchema = z.object({
   action: z.enum(['open','click','fill','select','clear','upload','selectRow','preview',
     'capture','assertValue','assertText','assertVisible','assertHidden','assertEmpty',
     'assertOptions','assertChoices','assertMessage','assertReadOnly','assertRequired','wait',
     'selectMember','selectDepartment','pickRecord','editRow','assertRow']),
   component:key, value:z.string().optional(), saveAs:key.optional(), guards:z.array(guardSchema).optional(),
+  flow:flowName.optional(), node:z.string().trim().min(1).max(80).optional(),
   handoff:z.literal(true).optional(),
   choices:z.array(z.object({value:z.string(),label:z.string(),disabled:z.boolean().optional()}).strict()).min(1).optional(),
-  version:z.string().optional(), receipt:z.enum(['objects','distribution','combination','detail','submitted']).optional(),
+  version:z.string().optional(), receipt:z.enum(['objects','distribution','combination','detail','submitted',
+    'changeLaunch','directLaunch','recordLaunch','savedRow']).optional(),
   rejection:z.object({
     component:key, contains:z.array(z.string().min(1)).min(1), check:key
   }).strict().optional(),
@@ -24,8 +27,9 @@ export const uiSchema = z.object({
 }).strict();
 export type UiStep = z.infer<typeof uiSchema>;
 export const flowSchema = z.object({
-  action:z.literal('workflow'),flow:z.enum(['change','new','revision','reissue','recordApply']),instance:key,
-  returnAt:key.optional()
+  action:z.literal('workflow'),flow:flowName,instance:key,
+  qaChecks:z.array(z.enum(['preview','allow_extend_edit'])).min(1).optional(),
+  returnAt:key.optional(),stopAt:key.optional(),saveAs:key.optional(),taskFrom:key.optional()
 }).strict();
 export type FlowStep = z.infer<typeof flowSchema>;
 export const stepSchema = z.discriminatedUnion('action',[uiSchema,flowSchema,

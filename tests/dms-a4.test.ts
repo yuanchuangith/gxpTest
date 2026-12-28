@@ -329,7 +329,7 @@ it('B7：从同一修订的原件与保留甲独立取值，再接 T16；待生�
 });
 
 it('只派发 T01 和 T02 前置；两次反例都有草稿核库和各自独立回执',async()=>{
-  const cases=caseSchema.array().parse((await dmsSteps())['A4.children']);
+  const cases=caseSchema.array().parse((await dmsSteps(true))['A4.children']);
   expect(cases.map(c=>c.id)).toEqual(['T01','A4.source','T02','A4.children']);
   expect(neededVars(cases).sort()).toEqual(['childNFile','childYFile','fileCodeStrategy','fileType','mainFile','newType']);
   expect(neededVars(cases.slice(1)).sort()).toEqual(['childNFile','childYFile','mainFile']);
@@ -354,7 +354,11 @@ it('探测限本账号、唯一未用的待执行明细，原生绑定只接受�
     expect(vars).toMatchObject({a4FirstName:'甲',a4SecondCode:'UAT-B',newFileCode:'UAT-OFF-M'});
     const dedicated=await check('source',{...vars,a4SourceDetailId:'',batch:'OFF'});
     expect(Object.keys(dedicated!).sort()).toEqual([...dmsBindings['dms.a4.source']].sort());
+    await check('directFirstRejected');
+    await check('directSecondRejected');
+    await expect(check('directSecondRejected',{...vars,a4SecondSourceId:'other'})).rejects.toThrow('来源或行身份');
     saveDraft();
+    await expect(check('directFirstRejected')).rejects.toThrow(Blocked);
     expect(await check('probe')).toEqual({});
     await expect(check('source')).rejects.toThrow(Blocked);
     await expect(check('nativeSource',{...vars,newRecordId:'another'})).rejects.toThrow(Blocked);
@@ -405,7 +409,7 @@ it.each(['断联','误发','错行','重名'] as const)('A4 %s：停在第一次
     Object.assign(b.vars,vars);
     // Pre-upgrade child plans may still contain the original Write target.
     b.plan.targets=[{action_code:'aI0sWVQt',expected_saved:{draft_design_id:'old'}}];
-    const c=(await dmsSteps())['A4.children'].at(-1)!;
+    const c=(await dmsSteps(true))['A4.children'].at(-1)!;
     b.plan.cases=[{...c,dependsOn:[],steps:c.steps.filter(s=>s.action==='click'&&s.rejection)}];
     let clicks=0;
     const driver:Driver={session:async()=>b.sessions.drafter,readTasks:async()=>[],screenshot:async()=>undefined,
@@ -435,7 +439,7 @@ it.each(['断联','误发','错行','重名'] as const)('A4 %s：停在第一次
   } finally {db.close()}
 });
 
-it('临时 Chrome 通过实际两轮点击与 SQLite 记录核对，拒收旧提示及行号错位',async()=>{
+it.each([false,true])('临时 Chrome 两轮拦截和 SQLite 回执；拒收旧提示及行号错位（草稿专项 %s）',async draftTests=>{
   const {db,rows,saveDraft}=fixture();
   const tmp=mkdtempSync(join(tmpdir(),'cpm-a4-'));
   const saves:string[]=[],submits:string[]=[];
@@ -480,7 +484,7 @@ it('临时 Chrome 通过实际两轮点击与 SQLite 记录核对，拒收旧提
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+(server.address() as {port:number}).port;
   const b=batch();
-  const cases=(await dmsSteps())['A4.children'].slice(1);
+  const cases=(await dmsSteps(draftTests))['A4.children'].slice(1);
   cases[0].dependsOn=[];
   b.plan.cases=cases;
   Object.assign(b.vars,{mainFile:'main.txt',childYFile:'first.txt',childNFile:'second.txt'});
@@ -489,7 +493,8 @@ it('临时 Chrome 通过实际两轮点击与 SQLite 记录核对，拒收旧提
   for (const c of cases) for (const step of c.steps) {
     if ('component' in step) components[step.component]={selector:'#'+step.component};
   }
-  components.saveNew.readySelector='#saved';
+  if(draftTests)components.saveNew.readySelector='#saved';
+  components.recordId={selector:'#recordId'};
   components.validationMessage={selector:'#validationMessage'};
   components.receiver={selector:'#receiver'};
   const driver=new BrowserDriver({...b.config.browser,headless:true,channel:'chrome',timeoutMs:1000,baseUrl:origin,components,
@@ -508,8 +513,9 @@ it('临时 Chrome 通过实际两轮点击与 SQLite 记录核对，拒收旧提
     const checkpoints:string[]=[];
     await runBatch(b,driver,look,()=>{if(b.pending)checkpoints.push(b.pending.label)},tmp);
     expect(b.results.map(r=>r.status),b.message+' / '+JSON.stringify(b.results)).toEqual(['PASSED','PASSED','PASSED']);
-    expect(saves).toEqual(['["",""]','["Y",""]']);
-    expect(submits).toEqual(saves);
+    expect(submits).toEqual(['["",""]','["Y",""]']);
+    expect(saves).toEqual(draftTests?submits:[]);
+    if(!draftTests)expect(b.vars.newRecordId).toBeUndefined();
     expect(checkpoints).toContain('click:submitNew');
     expect(b.pending).toBeUndefined();
     expect(b.rejections?.map(r=>r.verified)).toEqual([true,true]);

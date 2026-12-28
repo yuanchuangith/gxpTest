@@ -1,33 +1,40 @@
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { BrowserDriver } from '../browser/index.js';
 import { AccountLeasePool } from '../browser/pool.js';
 import { daemonError, diagnose, executionAborted, watch } from '../storage/diagnostics.js';
-import { laneConfig, lanesFor, type Lane } from '../config.js';
+import { isAccountAllowed, laneAllowsRole, laneConfig, lanesFor, parallelWarning, sampleSelfReview, type Lane } from '../config.js';
 import { ensureSession } from '../browser/login.js';
 import { liveFeed } from '../browser/live.js';
 import { TabControl } from '../browser/control.js';
 import { allowedDualSignAccounts, auditRoles } from '../adapters/business.js';
 import { accountKey, assertAccountAllowed, checkedError, configPath, home, loadConfig, profileDir, version, type Settings } from '../config.js';
-import { credentialsSummary, roleCredentialStatus } from '../credentials.js';
+import { credentialsSummary, credentialReadiness } from '../credentials.js';
 import { publishView } from './view.js';
 import { buildStamp } from './pipe.js';
 import { analyzeDefect } from '../defect/analyzer.js';
 import { smokeFailure } from '../defect/smoke.js';
 import { runSmoke } from '../engine/smoke.js';
 import { seedPreview, seedRequirements } from '../engine/seeder.js';
+import { seedScopeSchema } from '../engine/seed-contract.js';
 import { planSmoke } from '../plans/smoke.js';
 import { prepareChangeDraft } from '../engine/draft.js';
 import { runDynamicCases, type DynamicRunSummary } from '../engine/dynamic.js';
 import { type Plan, type Batch, type Identity, type ImportSet } from '../engine/model.js';
 import { prepare, coverage, planView } from '../engine/planner.js';
 import { runBatch } from '../engine/runner.js';
-import { createBatch, newBatchName } from '../engine/batch.js';
+import { createBatch, newBatchName, resumeSettings } from '../engine/batch.js';
 import { importCases } from '../importer/index.js';
 import { importAcceptance } from '../importer/acceptance.js';
-import { Tasks } from '../acceptance/tasks.js';
+import { TaskRegistry } from './task-registry.js';
+import type { FleetInstance, FleetSnapshot } from './fleet.js';
+import type { SessionEvent } from '../browser/lifecycle.js';
+import { reviewCandidates } from '../workflow/calibration.js';
+import { discoverParameters } from '../workflow/parameters.js';
+import { projection, type TaskState } from '../acceptance/state.js';
 import { taskCommand } from '../acceptance/native.js';
 import { draftsSchema, itemFilter } from '../acceptance/planner.js';
 import { LookClient, discoverScope } from '../integrations/index.js';
@@ -39,12 +46,13 @@ import { isDmsTemplate, verificationSchema } from '../integrations/template-reco
 import { writeDynamicReport } from '../reports/dynamic.js';
 import { brief, folder, report } from '../reports/index.js';
 import { Store } from '../storage/index.js';
+import { SkillHealth } from '../storage/health.js';
 import { IssueLog, issueCommand } from '../storage/issues.js';
-import { Blocked } from '../types.js';
+import { Blocked, flowName } from '../types.js';
 import { z } from 'zod';
 import { checklistExecution, hosts, isPluginHost, scenarioSchema, suites } from '../plans/scenario.js';
 import { sampleConfig } from '../plans/samples.js';
-import { milestone, nativeProgress, observe, Observations, ProgressHub, projectRun, progressBrief } from './progress.js';
+import { milestone, nativeProgress, observe, Observations, ProgressHub, projectPlan, projectRun, progressBrief } from './progress.js';
 
 const id = z.string().uuid();
 const code = z.string().regex(/^[a-zA-Z0-9_.-]{1,120}$/);
@@ -53,6 +61,8 @@ export const inputSchema = z
   .object({
     op: code,
     role: code.optional(),
+    laneId:code.optional(),
+    reviewFlow:flowName.optional(),
     headless: z.boolean().optional(),
     autoLogin: z.boolean().optional(),
     issue: issueCommand.optional(),
@@ -65,6 +75,7 @@ export const inputSchema = z
     manualCases:z.string().min(1).optional(),
     itemIds:itemFilter.optional(),
     drafts:draftsSchema.optional(),
+    draftTests:z.boolean().optional(),
     command:taskCommand.optional(),
     taskId:id.optional(),
     planId: id.optional(),
@@ -75,6 +86,7 @@ export const inputSchema = z
     parameters:scenarioSchema.optional(),
     executionMode:checklistExecution.optional(),
     autoSeed:z.boolean().optional(),
+    seedScope:seedScopeSchema.optional(),
     auditValue:z.string().min(1).max(100).regex(/^[^\x00-\x1f]+$/).optional(),
     manual:z.boolean().optional(),
     observe:observe.optional(),
@@ -132,14 +144,14 @@ const displayScope = (b: Batch) => ({
 });
 
 export function readiness(config:Settings){
-  const {browser,automation}=config;
+  const {automation}=config;
   return {
-    roles:Object.fromEntries(Object.entries(browser.roles).map(([role,{identity}])=>[role,{
-      identity,...roleCredentialStatus(config,role)
-    }])),
+    ...credentialReadiness(config),
+    parallelWarning:parallelWarning(config),
     automation:{allowSelfReview:automation?.allowSelfReview,accountId:automation?.accountId,
       allowedAccounts:automation?.allowedAccounts??[],excludedAccounts:automation?.excludedAccounts??[],
       dualSignAccounts:allowedDualSignAccounts(automation),
+      ...(automation?.selfReviewGrants?{selfReviewGrants:automation.selfReviewGrants}:{}),
       ...(automation?.parallel?{parallel:automation.parallel}:{})}
   };
 }
@@ -152,22 +164,34 @@ export class Service {
   readonly config: Settings;
   readonly store: Store;
   readonly issues: IssueLog;
+  private readonly health:SkillHealth;
   private browser?:BrowserDriver;
   readonly progress:ProgressHub;
   readonly control:TabControl;
   private readonly driving=new Set<string>();
   readonly observations:Observations;
   readonly experience:Experience;
-  readonly tasks:Tasks;
+  readonly tasks:TaskRegistry;
+  private readonly signals=new Map<string,SessionEvent>();
   readonly leases:AccountLeasePool;
   private readonly smokes=new Map<string,{batch:Batch;lane:Lane;cancel:AbortController}>();
   private smokeQueue=Promise.resolve();
   private reserving=0;
   private auditOverrides=new Map<string,string>();
+  private preparing=new AsyncLocalStorage<string>();
   get driver(){
     return this.browser??=new BrowserDriver({ ...this.config.browser, profileDir: profileDir(this.config) },
       {autoLogin:existsSync(configPath), environment:this.config.environment, automation:this.config.automation,control:this.control,
-        pendingWrite:role=>this.active?.pending?.role===role||this.tasks.pendingRole===role});
+        notify:event=>{
+          const task=event.runId?this.tasks.monitorScope(event.runId):undefined;
+          const id=task?.id??event.runId??this.preparing.getStore();
+          if(event.stage==='closed')this.signals.delete(event.account);
+          else if(event.account&&event.account!=='@login'&&isAccountAllowed(this.config.automation,event.account))
+            this.signals.set(event.account,event);
+          if(id&&!executionAborted())this.progress.session(id,event,task?.branch,task?.lane??this.smokes.get(id)?.lane.id);
+          this.progress.refreshFleet();
+        },
+        pendingWrite:role=>this.active?.pending?.role===role||this.tasks.pending(role)});
   }
   readonly mapEngine: BusinessMapEngine;
   private lookClient?: LookClient;
@@ -176,34 +200,54 @@ export class Service {
 
   constructor() {
     this.config = loadConfig();
-    this.leases=new AccountLeasePool(this.config.automation);
-    const live=(id:string,identity:string)=>{
+    this.leases=new AccountLeasePool(this.config.automation,()=>this.progress.refreshFleet());
+    const owner=(id:string,identity:string)=>{
       const batch=this.active?.id===id?this.active:this.smokes.get(id)?.batch;
-      const scoped=batch
-        ?Object.values(batch.sessions).some(session=>accountKey(session.identity)===identity)
-        :this.tasks.canShow(id,identity);
-      return scoped?this.browser?.livePage(identity):undefined;
+      if(!batch)return this.tasks.liveRun(id,identity);
+      if(this.driving.has(id)&&batch.status==='RUNNING'&&
+        Object.values(batch.sessions).some(session=>accountKey(session.identity)===identity))return id;
     };
     const selector=this.config.browser.identitySelector;
     this.control=new TabControl((id,account)=>{
-      const page=live(id,account);
-      if(!page||page==='hidden')return;
-      const batch=this.active?.id===id?this.active:this.smokes.get(id)?.batch;
-      const runId=batch?this.driving.has(id)&&batch.status==='RUNNING'&&id:this.tasks.liveRun(id,account);
-      if(runId)return {runId,page};
-    },runId=>this.driving.has(runId)?runId:this.tasks.active,selector);
-    this.progress=new ProgressHub(undefined,liveFeed(live,selector),this.control);
+      const runId=owner(id,account);
+      if(!runId)return;
+      const page=this.browser?.livePage(account,false,runId);
+      if(page&&page!=='hidden')return {runId,page};
+    },runId=>this.driving.has(runId)?runId:this.tasks.monitorScope(runId)?.id,selector);
+    const screen=(id:string,account:string)=>{
+      const runId=owner(id,account);
+      return runId?this.browser?.livePage(account,true,runId):undefined;
+    };
+    this.progress=new ProgressHub(undefined,liveFeed(screen,selector),this.control,
+      (id,account)=>!!screen(id,account),process.env.VITEST?0:this.config.dashboard?.port??19836);
     this.store = new Store(path.join(home, 'data', this.config.environment));
     this.issues = new IssueLog(this.store);
     this.observations=new Observations(this.store,this.config.environment);
     this.experience=new Experience(this.store);
     this.mapEngine = new BusinessMapEngine(this.store);
-    this.tasks=new Tasks({config:this.config,store:this.store,issues:this.issues,leases:this.leases,control:this.control,
+    this.tasks=new TaskRegistry({config:this.config,store:this.store,issues:this.issues,leases:this.leases,control:this.control,
       browser:()=>this.driver,look:()=>this.getLook(),maps:this.mapEngine},this.progress);
+    this.progress.setFleetSource(()=>this.fleet());
+    this.health=new SkillHealth(this.store,this.config);
+    this.progress.setHealth(this.health);
     for (const run of this.store.interrupted<Batch>()) {
       run.status = 'PAUSED';
       run.message = '执行器中断，恢复前将重新核实版本、身份和待办';
       this.persist(run);
+    }
+    // Restore projections only, after interrupted work has reached a safe
+    // checkpoint. Opening the app never resumes a task or opens a browser.
+    for(const {kind,id} of this.store.dashboardRecords()){
+      switch(kind){
+        case 'task':this.progress.register(projection(this.store.get<TaskState>('task',id)));break;
+        case 'run':this.progress.register(projectRun(this.store.get<Batch>('run',id)));break;
+        case 'trace':this.progress.register(this.observations.get(id));break;
+        case 'smoke-dispatch':{
+          const plan=this.store.get<Plan>('plan',id);
+          this.progress.register(projectPlan(plan,plan.executionMode==='native'?'NEEDS_NATIVE':'NEEDS_BATCH'));
+          break;
+        }
+      }
     }
   }
 
@@ -258,15 +302,74 @@ export class Service {
       void this.getLook().catch(e=>daemonError('预热 Look',e));
   }
 
+  private fleet():FleetSnapshot{
+    const {automation,browser}=this.config;
+    const instances=new Map<string,FleetInstance>();
+    const accounts=[...automation?.allowedAccounts??[],...Object.values(browser.roles).map(r=>r.identity),
+      ...automation?.parallel?.lanes.flatMap(l=>l.dualSignAccounts)??[]];
+    for(const account of accounts.map(accountKey)){
+      if(account&&account!=='@login'&&isAccountAllowed(automation,account))
+        instances.set(account,{account,headless:true,open:false,stage:'closed'});
+    }
+    const add=(event:SessionEvent,open:boolean)=>{
+      const {runId,account,role,stage,headless}=event;
+      const task=runId?this.tasks.monitorScope(runId):undefined;
+      const batch=runId&&(this.smokes.has(runId)||runId===this.active?.id)?runId:undefined;
+      const progressId=task?.id??batch;
+      instances.set(account,{account,role,stage,headless,open,...(progressId?
+        {progressId,runId,lane:task?.lane??this.smokes.get(progressId)?.lane.id,branch:task?.branch}:{})});
+    };
+    for(const event of this.signals.values()){
+      if(['launching','conflict','blocked','missing','unrecognized','challenge'].includes(event.stage))add(event,false);
+    }
+    for(const event of this.browser?.inventory()??[])add(event,true);
+    return {capacity:automation?.parallel?.maxConcurrency??1,instances:[...instances.values()],
+      leases:this.leases.snapshot(),queue:[...this.tasks.queue,...this.leases.queue()]};
+  }
+
   private smokeLanes(p:Plan){
     const single=!p.smoke?.seedPlan?.autoSeed;
-    return lanesFor(this.config,single).slice(0,this.config.automation?.parallel?.maxConcurrency);
+    const lanes=lanesFor(this.config,single);
+    const eligible=lanes.filter(lane=>laneAllowsRole(this.config,lane,p.smoke!.role));
+    if(lanes.length&&!eligible.length)throw new Blocked('此快测角色未获并行账号授权：'+p.smoke!.role);
+    return eligible;
   }
 
   private selectLane(p:Plan){
-    const load=(lane:Lane)=>[...this.smokes.values()].filter(({lane:other})=>
-      lane.dualSignAccounts.some(a=>other.dualSignAccounts.some(b=>accountKey(a)===accountKey(b)))).length;
+    const {held,waiting}=this.leases.snapshot();
+    const occupied=[...held.map(h=>h.account),...waiting.flatMap(w=>w.accounts)];
+    const load=(lane:Lane)=>occupied.filter(a=>lane.dualSignAccounts.some(b=>a===accountKey(b))).length;
     return this.smokeLanes(p).sort((a,b)=>load(a)-load(b))[0];
+  }
+
+  private laneSession(laneId:string|undefined,role:string){
+    if(!laneId)return {config:this.config,driver:this.driver};
+    const lane=[...lanesFor(this.config),...lanesFor(this.config,true)].find(l=>l.id===laneId);
+    if(!lane||!laneAllowsRole(this.config,lane,role))throw new Blocked('泳道不存在或未授权该角色');
+    const config=laneConfig(this.config,lane);
+    return {config,driver:this.driver.forLane(config)};
+  }
+
+  private async review(x:Input){
+    const flow=required(x.reviewFlow,'reviewFlow');
+    if(!this.config.isolated||!this.config.workflow[flow]?.reference)
+      throw new Blocked('仅限隔离环境已配置的参考实例：workflow.'+flow+'.reference');
+    const {config,driver}=this.laneSession(x.laneId,'drafter');
+    const identity=accountKey(config.browser.roles.drafter.identity);
+    const bound=driver.inventory().find(i=>i.account===identity&&i.role==='drafter');
+    if(!driver.ready('drafter').pinned||!bound||!['ready','visible'].includes(bound.stage))
+      throw new Blocked('请先核实所选泳道起草人的专用会话，不自动登录或切换角色');
+    return driver.withExistingSession(async()=>{
+      await driver.assertClean('drafter');
+      const session=await driver.session('drafter',true);
+      const look=(await this.getLook()).fork();
+      const orgId=session.orgId??await look.resolveOrgByName(session.orgName);
+      if(!orgId||orgId==='@login'||config.look.orgId!=='@login'&&config.look.orgId!==orgId)
+        throw new Blocked('当前机构与测试配置不一致');
+      look.setOrgId(orgId);
+      const candidates=await reviewCandidates({...config,look:{...config.look,orgId}},flow,look,driver,session);
+      return {flow,laneId:x.laneId,orgId,identity,candidates};
+    });
   }
 
   private async calibrate(zones: string[]) {
@@ -282,21 +385,53 @@ export class Service {
     return { sessions, orgId, client:look };
   }
 
+  private bindPlan(plan:Plan,progress:ReturnType<typeof projectRun>,kind:'run'|'trace'){
+    this.store.put('progress-target',plan.id,{kind,id:progress.id});
+    this.progress.attach(plan.id,progress);
+  }
+
+  private async planStatus(planId:string,host:Input['host']){
+    const taskId=this.store.find<string>('task-plan',planId);
+    if(taskId)return this.tasks.status(taskId,host);
+    const plan=this.store.get<Plan>('plan',planId);
+    if(host&&plan.host!==host)throw new Blocked('计划与当前宿主不一致');
+    const target=this.store.find<{kind:'run'|'trace';id:string}>('progress-target',planId);
+    const dispatch=this.store.find<SmokeDispatch>('smoke-dispatch',planId);
+    if(target?.kind==='trace'){
+      const trace=this.observations.get(target.id,host);
+      return {planId,traceId:trace.id,status:trace.status,progressUrl:await this.progress.url(trace)};
+    }
+    const runId=target?.id??(dispatch?.state==='STARTED'?dispatch.runId:undefined);
+    if(runId){
+      const p=projectRun(this.current(runId,host));
+      return {planId,runId,status:p.status,progressUrl:await this.progress.url(p)};
+    }
+    const status=plan.executionMode==='native'&&dispatch?.state==='NEEDS_BATCH'?'NEEDS_NATIVE':dispatch?.state??'PLANNED';
+    const view=projectPlan(plan,status);
+    return {planId,status:view.status,phase:view.phase,routeReason:view.routeReason,progressUrl:await this.progress.url(view)};
+  }
+
   private async stage(plan: Plan,automaticPilot=false) {
     if(plan.executionMode==='native')throw new Blocked('原生计划仅供观察，不得切换专用浏览器');
     if(plan.executionMode==='assisted')throw new Blocked('半自动快测请使用 test_task.start 和 batch.runPlan');
     if (plan.gaps.length) throw new Blocked('计划尚不可运行：' + plan.gaps.join('；'));
     if(automaticPilot&&(!isPluginHost(plan.host)||!plan.parameters||!plan.importId||plan.executionMode!=='dedicated'))
       throw new Blocked('只有本次已标定的专用样板可直接执行');
-    const { sessions, orgId, client } = await this.calibrate(plan.roles);
+    const { sessions, orgId, client } = await this.preparing.run(plan.id,()=>this.calibrate(plan.roles));
     if(plan.parameters)await this.driver.assertClean('drafter');
     if(plan.smoke)await this.driver.assertClean(plan.smoke.role);
     const cfg = sampleConfig(structuredClone(this.config),plan.parameters);
-    if(plan.parameters&&sessions.drafter.identity!==cfg.automation?.accountId)
+    if(plan.parameters&&(!sampleSelfReview(cfg,sessions.drafter.identity,
+      plan.parameters.scenario==='dms.reissue'?'reissue':'recordApply',orgId)||
+      plan.parameters.approverAccount!=='@login'&&accountKey(plan.parameters.approverAccount)!==accountKey(sessions.drafter.identity)))
       throw new Blocked('当前账号不是已核准的完整自审账号');
     cfg.look.orgId = orgId;
     client.setOrgId(orgId);
     await client.verifyScope();
+    if(plan.discover?.length){
+      const missing=await discoverParameters(cfg,plan.discover,client,plan);
+      if(missing.length)throw new Blocked(missing.join('；'));
+    }
     const publication = await client.verifyPublication(plan.actions, 'current_published');
     const run=createBatch(plan,cfg,sessions,publication);
     if(plan.smoke)this.store.put('smoke-dispatch',plan.id,{runId:run.id,state:'STARTED'});
@@ -309,14 +444,19 @@ export class Service {
     }
     if(plan.parameters)this.store.put('pilot-dispatch',plan.id,'manual');
     this.persist(run);
+    this.bindPlan(plan,projectRun(run),'run');
     return {...displayScope(run),progressUrl:await this.progress.url(projectRun(run))};
   }
 
   private async start(b:Batch,auditValue?:string,calibrated?:LookClient) {
-    const lane=b.lane&&b.plan.smoke?this.smokeLanes(b.plan).find(l=>l.id===b.lane):undefined;
+    const savedAccounts=b.config.automation?.dualSignAccounts;
+    const lane=b.lane&&b.plan.smoke?lanesFor(this.config,savedAccounts?.length===1,true)
+      .find(l=>l.id===b.lane&&l.prefix===b.prefix&&isDeepStrictEqual(l.dualSignAccounts,savedAccounts)&&
+        laneAllowsRole(this.config,l,b.plan.smoke!.role)):undefined;
     const actual=lane?laneConfig(this.config,lane):sampleConfig(structuredClone(this.config),b.plan.parameters);
     if(actual.look.orgId==='@login')actual.look.orgId=b.config.look.orgId;
-    if((b.lane&&!lane)||!isDeepStrictEqual(actual,b.config))throw new Blocked('配置变化，请重新规划并确认');
+    if(b.lane&&!lane)throw new Blocked('快测泳道或账号与原断点不一致');
+    resumeSettings(b,actual);
     if(this.active||(!lane&&this.smokes.size))throw new Blocked('已有运行中的批次');
     if(b.plan.executionMode==='native')throw new Blocked('原生计划禁止启动专用执行器');
     if(auditValue&&(!b.plan.parameters||b.automaticPilot))throw new Blocked('仅手动审计留痕样板支持本批覆盖');
@@ -328,11 +468,21 @@ export class Service {
       ...Object.values(b.sessions).map(s=>s.identity),
       ...(!b.plan.smoke||b.plan.smoke.seedPlan?.autoSeed?allowedDualSignAccounts(actual.automation):[])
     ])];
-    const audits=()=>auditRoles(b.sessions,actual.automation,this.auditOverrides.get(b.id)??'1');
+    const audits=()=>{
+      const roles=auditRoles(b.sessions,actual.automation,this.auditOverrides.get(b.id)??'1');
+      for(const audit of roles.values())audit.running=()=>b.status==='RUNNING';
+      return roles;
+    };
     const browser=this.driver.forLane(actual,name=>b.pending?.role===name,b.id);
     let driver=browser.forTask(actual.browser.components,audits());
     if(!b.startedAt&&!b.automaticPilot&&!b.plan.smoke)(b.metrics??={}).manualMs=Date.now()-Date.parse(b.createdAt);
-    const progressUrl=await this.progress.url(projectRun(b));
+    const starting=projectRun(b);
+    if(b.status==='AWAITING_CONFIRMATION'&&(b.automaticPilot||b.plan.smoke)){
+      starting.status='RUNNING';
+      starting.phase='等待账号租约';
+      this.bindPlan(b.plan,starting,'run');
+    }
+    const progressUrl=await this.progress.url(starting);
     const cancel=new AbortController();
     if(lane)this.smokes.set(b.id,{batch:b,lane,cancel});
     else this.active=b;
@@ -359,8 +509,7 @@ export class Service {
       let release:(()=>void)|undefined;
       let client:LookClient|undefined;
       try{
-        if(accounts.length)release=await watch(scope('等待账号租约'),signal=>
-          this.leases.acquire(accounts,b.id,AbortSignal.any([signal,cancel.signal])));
+        if(accounts.length)release=await this.leases.acquire(accounts,b.id,cancel.signal);
         if(b.status!=='RUNNING')return;
         this.driving.add(b.id);
         b.phase='核对身份和版本';save(false);
@@ -412,14 +561,16 @@ export class Service {
           if(['FINISHED','STOPPED'].includes(b.status))this.auditOverrides.delete(b.id);
           if(lane)this.smokes.delete(b.id);
           else this.active=undefined;
+          this.progress.refreshFleet();
         }
       }
     };
-    setImmediate(()=>void work().catch(e=>daemonError('批次收尾',e)));
+    // Register the reservation before the next task picks a lane.
+    void work().catch(e=>daemonError('批次收尾',e));
     return {runId:b.id,status:b.status,batch:b.batch,progressUrl,lane:b.lane};
   }
 
-  private async makePlan(input:Pick<Input,'action'|'importId'|'host'|'parameters'|'page'|'role'|'executionMode'|'autoSeed'>&{suite?:string}, rerun?: string[]) {
+  private async makePlan(input:Pick<Input,'action'|'importId'|'host'|'parameters'|'page'|'role'|'executionMode'|'autoSeed'|'draftTests'>&{suite?:string}, rerun?: string[]) {
     if(input.suite==='smoke'&&!input.importId&&(input.action||input.page)){
       if(input.parameters)throw new Blocked('定向快测不接受业务样板参数');
       const plan=planSmoke(this.config,this.mapEngine,input);
@@ -431,8 +582,8 @@ export class Service {
     if(input.page||input.role)throw new Blocked('page 和 role 仅用于不带交接的定向 smoke 快测');
     if(input.executionMode==='assisted')throw new Blocked('assisted 仅用于清单或定向 smoke 快测');
     const data = input.importId ? this.store.get<ImportSet>('import', input.importId) : undefined;
-    const {action,host,executionMode,parameters}=input;
-    const p = await prepare(this.config, {suite:input.suite??'dms-full',action,host,executionMode,parameters},data,rerun);
+    const {action,host,executionMode,parameters,draftTests}=input;
+    const p = await prepare(this.config, {suite:input.suite??'dms-full',action,host,executionMode,parameters,draftTests},data,rerun);
     this.store.put('plan', p.id, p);
     if(isPluginHost(p.host)&&p.parameters&&p.executionMode==='dedicated'&&p.importId&&!p.gaps.length)
       this.store.put('pilot-dispatch',p.id,'available');
@@ -449,7 +600,7 @@ export class Service {
     }
     if(p.executionMode==='assisted')throw new Blocked('半自动路径请从任务入口启动');
     const checked=await prepare(this.config,
-      {suite:p.suite,action:p.action,host:p.host,executionMode:p.executionMode,parameters:p.parameters},
+      {suite:p.suite,action:p.action,host:p.host,executionMode:p.executionMode,parameters:p.parameters,draftTests:p.draftTests},
       p.importId?this.store.get<ImportSet>('import',p.importId):undefined);
     if(!isDeepStrictEqual(checked.cases,p.cases)||!isDeepStrictEqual(checked.targets,p.targets))
       throw new Blocked('计划内容已变化，请重新规划');
@@ -462,35 +613,33 @@ export class Service {
     const seedPlan=p.smoke!.seedPlan;
     const seed=seedPlan?seedPreview([seedPlan]):undefined;
     const {runId}=dispatch;
-    if(this.tasks.active)throw new Blocked('已有活动清单任务');
+    if(this.tasks.active&&!lanesFor(this.config).length)throw new Blocked('已有活动清单任务');
     if('runId' in command&&command.runId!==runId)throw new Blocked('快测执行段不一致');
     if(p.executionMode==='native')throw new Blocked('原生快测请用 test_status 的 observe.planId 在内置浏览器取证');
     if(p.gaps.length)throw new Blocked(p.gaps.join('；'));
     if(dispatch.state==='STARTED'){
       const run=this.current(runId,host);
-      if(command.action==='cancel'&&this.smokes.has(runId)&&run.status==='RUNNING'){
-        run.status='STOPPING';
+      if((command.action==='cancel'||command.action==='pause')&&this.smokes.has(runId)&&run.status==='RUNNING'){
+        run.status=command.action==='pause'?'PAUSING':'STOPPING';
         this.control.cancel(runId);
         this.smokes.get(runId)!.cancel.abort();
         this.persist(run);
       }
+      if(command.action==='resume')return this.resume(run);
       return {...brief(run),...this.control.summary(runId),smoke:run.smoke,seed:run.smoke?.seed,progressUrl:await this.progress.url(projectRun(run))};
     }
     if(command.action==='cancel'||dispatch.state==='STOPPED'){
       this.store.put('smoke-dispatch',planId,{runId,state:'STOPPED'});
-      return {taskId:planId,runId,status:'STOPPED'};
+      return {taskId:planId,runId,status:'STOPPED',progressUrl:await this.progress.url(projectPlan(p,'STOPPED'))};
     }
     if(p.executionMode==='assisted'){
       if(command.action==='start'||command.action==='next'&&dispatch.state==='NEEDS_BATCH'){
         this.store.put('smoke-dispatch',planId,{runId,state:'NEEDS_BATCH'});
-        return {taskId:planId,runId,role,branch:'SMOKE',page,mode:'assisted',status:'NEEDS_BATCH',planSteps:['SMOKE'],seedPlan,seed,next:'batch'};
+        return {taskId:planId,runId,role,branch:'SMOKE',page,mode:'assisted',status:'NEEDS_BATCH',planSteps:['SMOKE'],seedPlan,seed,next:'batch',
+          progressUrl:await this.progress.url(projectPlan(p,'NEEDS_BATCH'))};
       }
       if(dispatch.state!=='NEEDS_BATCH')throw new Blocked('请先启动本次快测计划');
-      if(command.action==='fallback'){
-        const native=planSmoke(this.config,this.mapEngine,{host,page,role,action:p.action,executionMode:'native'});
-        this.store.put('plan',planId,{...native,id:planId,createdAt:p.createdAt});
-        return {planId,status:'NEEDS_NATIVE',page,role,next:'observe'};
-      }
+      if(command.action==='fallback')throw new Blocked('专用快测不转原生；仅本人明确要求观察时另建 executionMode:native 计划');
       if(command.action!=='batch'||command.role!==role||command.steps.length!==1||command.steps[0].action!=='runPlan')
         throw new Blocked('快测仅接受本角色的单步 runPlan');
     }else if(command.action!=='start')throw new Blocked('专用快测只接受 start');
@@ -502,7 +651,7 @@ export class Service {
       this.store.put('smoke-dispatch',planId,{runId,state:'STARTED'});
       return {...started,seedPlan,seed};
     }
-    const identity=await ensureSession(this.driver,role,this.config.automation);
+    const identity=await this.preparing.run(planId,()=>ensureSession(this.driver,role,this.config.automation));
     await this.driver.assertClean(role);
     const client=identity.orgId?undefined:(await this.getLook()).fork();
     const orgId=identity.orgId??await client!.resolveOrgByName(identity.orgName);
@@ -515,6 +664,13 @@ export class Service {
     const started=await this.start(b,undefined,client);
     this.store.put('smoke-dispatch',planId,{runId,state:'STARTED'});
     return {...started,seedPlan,seed};
+  }
+
+  private resume(b:Batch,auditValue?:string){
+    if(b.task)throw new Blocked('清单子批次只能从任务断点继续');
+    if(!['BLOCKED','PAUSED'].includes(b.status)||(b.pending&&!b.pending.taskId))
+      throw new Blocked('不可原地重试，请核对写入结果');
+    return this.start(b,auditValue);
   }
 
   private async inspect(page: string, view: Input['view'], role: string,compact=false) {
@@ -542,20 +698,45 @@ export class Service {
 
   async handle(data: unknown): Promise<unknown> {
     const x = inputSchema.parse(data);
+    const result=await this.execute(x);
+    if(['doctor','plan','status','start'].includes(x.op)){
+      const app=await this.progress.dashboard();
+      if(x.op==='doctor'){
+        const status=result as {observation?:{traceId:string}};
+        return {...status,...app,...(x.detail?this.fleet():{}),activeTasks:this.tasks.activeIds,
+          progressUrl:this.progress.progressUrl(x.host,status.observation?.traceId)};
+      }
+      return {...result as object,...app};
+    }
+    return result;
+  }
+
+  private async execute(x:Input):Promise<unknown>{
+    if(x.draftTests!==undefined&&(!['plan','run'].includes(x.op)||!['acceptance','regression','dms-full'].includes(x.suite??'dms-full')))
+      throw new Blocked('draftTests 仅适用于新建的验收清单或固定文件流程计划');
+    if(x.seedScope&&(x.op!=='plan'||x.suite!=='acceptance'))throw new Blocked('seedScope 仅适用于清单计划');
+    if(x.laneId&&(!['login','session','review_candidates'].includes(x.op)||x.planId||x.runId))
+      throw new Blocked('仅允许在独立登录或核实节点时选择泳道，执行段不得改派');
+    if(x.reviewFlow&&x.op!=='review_candidates')throw new Blocked('请使用独立的节点核实入口');
     // Older clients use this wire version to decide whether to shut down a shared daemon.
     if(x.op==='ping'){
       const busy=Boolean(this.active||this.tasks.executing||this.smokes.size||this.reserving);
       // A native receipt or an already open window may be waiting for its owner
       // even though no Playwright instruction is currently running.
       const protectedSession=Boolean(busy||this.busy||this.tasks.active||this.browser?.hasOpenSessions());
-      return {version:'0.2.0',pid:process.pid,pkgVersion:version,buildStamp:this.loadedBuild,busy,protectedSession};
+      return {version:'0.2.0',pid:process.pid,pkgVersion:version,buildStamp:this.loadedBuild,busy,protectedSession,planMonitor:true,fleetMonitor:true};
     }
     if([x.traceId,x.runId,x.taskId].filter(Boolean).length>1)throw new Blocked('原生观察、清单任务和专用批次不能混用');
+    if(x.op==='status'&&x.planId){
+      if(x.traceId||x.runId||x.taskId)throw new Blocked('计划与执行编号不能混用');
+      return this.planStatus(x.planId,x.host);
+    }
     if(x.taskId&&isPluginHost(x.host)&&['report','status','failures'].includes(x.op)){
       const dispatch=this.store.find<SmokeDispatch>('smoke-dispatch',x.taskId);
       if(dispatch){
         if(this.store.get<Plan>('plan',x.taskId).host!==x.host)throw new Blocked('计划与当前宿主不一致');
-        if(dispatch.state!=='STARTED')return {taskId:x.taskId,runId:dispatch.runId,status:dispatch.state};
+        if(dispatch.state!=='STARTED')return {taskId:x.taskId,runId:dispatch.runId,
+          ...(x.op==='status'?await this.planStatus(x.taskId,x.host):{status:dispatch.state})};
         x.runId=dispatch.runId;delete x.taskId;
       }
     }
@@ -571,11 +752,11 @@ export class Service {
       return this.tasks.status(x.taskId,x.host,x.detail,x.waitFor);
     }
     if(x.command && x.op!=='task')throw new Blocked('任务命令仅由 task 处理');
-    if(x.command?.action==='next'&&this.tasks.active===x.command.taskId&&this.control.summary(x.command.taskId).handoffs)
+    if(x.command?.action==='next'&&this.tasks.has(x.command.taskId)&&this.control.summary(x.command.taskId).handoffs)
       return this.tasks.handle(x.command,x.host??'cli');
     if(x.command?.action==='handoff'){
       const {runId,taskId,role}=x.command;
-      if(this.tasks.active===taskId)return this.tasks.handle(x.command,x.host??'cli');
+      if(this.tasks.has(taskId))return this.tasks.handle(x.command,x.host??'cli');
       const b=this.current(runId,x.host);
       if(!this.driving.has(runId)||![b.id,b.plan.id].includes(taskId)||b.pending||!Object.hasOwn(b.sessions,role))
         throw new Blocked('只能交接当前已绑定且无待核写入的业务标签');
@@ -586,7 +767,7 @@ export class Service {
     if(isPluginHost(x.host)&&['quick_browser','run_dynamic','learn'].includes(x.op))
       throw new Blocked('动态操作只能在当前清单分支内使用 test_task.batch');
     if(x.command&&(x.command.action==='pause'||x.command.action==='cancel')&&
-        this.tasks.executing&&this.tasks.active===x.command.taskId)
+        this.tasks.has(x.command.taskId))
       return this.tasks.handle(x.command,x.host??'cli');
     if(x.command?.action==='start'&&isPluginHost(x.host)&&(this.active?.automaticPilot||this.active?.plan.smoke)&&
        this.active.plan.id===x.command.planId){
@@ -603,13 +784,20 @@ export class Service {
       if(x.op!=='status')throw new Blocked('观察记录不支持批次控制');
       return {...progressBrief(p),traceId:p.id,progressUrl:await this.progress.url(p)};
     }
-    const ownerLogin=x.op==='login'&&x.headless===false&&
-      this.tasks.canOpenLogin(x.host??'cli',x.role??'drafter');
-    if(this.tasks.active && !ownerLogin && !['task','doctor','issue','status','report','failures'].includes(x.op))
+    const parallel=isPluginHost(x.host)&&lanesFor(this.config).length>0;
+    const resume=parallel&&x.op==='resume'&&x.runId?this.store.get<Batch>('run',x.runId):undefined;
+    const laneResume=!!(resume?.lane&&resume.plan.smoke&&!resume.task);
+    const smokeControl=x.runId&&this.smokes.has(x.runId)&&(x.op==='pause'||x.op==='cancel');
+    const planning=parallel&&(x.op==='import'||x.op==='plan'&&['acceptance','smoke'].includes(x.suite??''));
+    const ownerLogin=x.op==='login'&&x.headless===false&&this.tasks.active&&!x.laneId&&
+      this.tasks.loginTarget(x.host??'cli',x.role??'drafter',x.runId,x.planId);
+    if(this.tasks.active&&!ownerLogin&&!planning&&!laneResume&&!smokeControl&&
+      !['task','doctor','issue','status','report','failures'].includes(x.op))
       throw new Blocked('清单任务正在进行，请使用 test_task 续接：'+this.tasks.active);
-    if(x.op==='doctor'&&!x.observe&&!x.progress&&(this.tasks.executing||this.active||this.busy||this.smokes.size||this.reserving))
+    if(x.op==='doctor'&&!x.observe&&!x.progress&&(this.tasks.active||this.active||this.busy||this.smokes.size||this.reserving))
       return {...this.buildInfo,host:x.host??'cli',activeTask:this.tasks.active,
         activeRun:this.active?.id,status:this.active?.status,
+        session:this.browser?.ready('drafter')??{open:false,pinned:false},
         activeSmokes:[...this.smokes].map(([runId,{batch,lane}])=>({runId,lane:lane.id,status:batch.status})),
         executionModes:isPluginHost(x.host)?checklistExecution.options:['dedicated','native'],
         ...(x.detail?readiness(this.config):{})};
@@ -633,6 +821,7 @@ export class Service {
       const progressUrl=await this.progress.url(projectRun(b));
       if(x.waitFor)await this.progress.waitFor(b.id,x.waitFor);
       return {...(x.host&&!x.detail?progressBrief(projectRun(b)):brief(b)),pending:b.pending?.label,progressUrl,...this.control.summary(b.id),
+        queue:this.leases.queue().find(q=>q.id===b.id),
         ...(b.smoke?{smoke:b.smoke}:{})};
     }
     if (x.op === 'report' || x.op === 'failures') {
@@ -676,14 +865,16 @@ export class Service {
     const taskId=x.command?.action==='start'?x.command.planId:x.command?.taskId;
     // Serialize the short reservation only. Browser work starts after the
     // dispatch has been recorded, so concurrent start calls cannot double-run.
-    if(!this.busy&&!this.active&&!this.tasks.active&&isPluginHost(x.host)&&lanesFor(this.config).length&&
-        ((x.op==='task'&&taskId&&this.store.find('smoke-dispatch',taskId))||
-         (x.op==='plan'&&x.suite==='smoke'&&!x.importId))&&!x.progress){
+    if(!this.busy&&!this.active&&parallel&&!x.progress&&
+       (laneResume||x.op==='task'&&taskId&&this.store.find('smoke-dispatch',taskId))){
       this.reserving++;
       const job=this.smokeQueue.then(()=>this.dispatch(x));
       this.smokeQueue=job.then(()=>{},()=>{});
       try{return await job}finally{this.reserving--}
     }
+    if(!this.busy&&!this.active&&parallel&&!x.progress&&(planning||ownerLogin||
+      x.command&&(x.command.action==='start'?this.store.find('task-plan',x.command.planId):this.store.find('task',x.command.taskId))))
+      return this.dispatch(x);
     if (this.busy||this.active||this.smokes.size||this.reserving)throw new Blocked('执行器正在工作，请使用 status 查询');
     this.busy = true;
     try {
@@ -749,7 +940,9 @@ export class Service {
         if(x.observe){
           const plan=this.store.get<Plan>('plan',x.observe.planId);
           if(plan.host!==host||plan.executionMode!=='native')throw new Blocked('请使用本宿主的原生计划');
+          if(!plan.nativeRequested&&x.executionMode!=='native')throw new Blocked('旧计划须明确指定 executionMode:native 才能继续原生观察');
           const p=this.observations.create(plan);
+          this.bindPlan(plan,p,'trace');
           observation={traceId:p.id,progressUrl:await this.progress.url(p)};
         }
         let lookScope: unknown;
@@ -784,16 +977,41 @@ export class Service {
           lookScope
         };
       }
-      case 'login':
-        if(isPluginHost(x.host))return this.driver.openTestBrowser(role,{headless:x.headless,autoLogin:x.manual?false:x.autoLogin});
-        return this.driver.login(role,x.headless,x.manual);
+      case 'review_candidates':return this.review(x);
+      case 'login':{
+        if(this.tasks.active||x.runId){
+          const target=this.tasks.loginTarget(x.host??'cli',role,x.runId,x.planId);
+          if(!target||x.headless!==false)throw new Blocked('请指定等待本人登录的分支及角色');
+          const login=await target.driver.openTestBrowser(role,{headless:false,autoLogin:false});
+          return {...login,runId:target.runId,progressUrl:(await this.tasks.status(target.id,x.host)).progressUrl};
+        }
+        const {driver}=this.laneSession(x.laneId,role);
+        const open=()=>isPluginHost(x.host)
+          ?driver.openTestBrowser(role,{headless:x.headless,autoLogin:x.manual?false:x.autoLogin})
+          :driver.login(role,x.headless,x.manual);
+        if(!x.planId){
+          const result=await open();
+          if(x.laneId&&isPluginHost(x.host)&&result.loggedIn)
+            return {...result,session:await driver.session(role,true)};
+          return result;
+        }
+        const taskId=this.store.find<string>('task-plan',x.planId);
+        const owner=taskId??x.planId;
+        const plan=await this.planStatus(x.planId,x.host);
+        const batch=taskId?undefined:this.store.get<Plan>('plan',x.planId);
+        const inScope=batch?batch.executionMode!=='native'&&batch.roles.includes(role):this.tasks.allowsPlanLogin(x.planId,role);
+        if(!inScope||!['PLANNED','NEEDS_BATCH'].includes(plan.status))
+          throw new Blocked('此计划不能为该角色单独打开专用窗口');
+        return {...await this.preparing.run(owner,open),progressUrl:plan.progressUrl};
+      }
       case 'view':
         return publishView(role, await this.driver.screenshot(role));
       case 'draft':
         await ensureSession(this.driver,'drafter',this.config.automation);
-        return prepareChangeDraft(this.driver, newBatchName(randomUUID()));
+        return prepareChangeDraft(this.driver, newBatchName(randomUUID()), this.config);
       case 'session': {
-        const sess = await this.driver.session(role);
+        const sess = await this.laneSession(x.laneId,role).driver.session(role,!!x.laneId);
+        if(x.laneId)return sess;
         if (this.lookClient && !this.lookClient.getOrgId()) {
           if (sess.orgId) this.lookClient.setOrgId(sess.orgId);
           else await this.lookClient.resolveOrgByName(sess.orgName).catch(() => {});
@@ -1058,19 +1276,20 @@ export class Service {
         if(x.suite==='acceptance'){
           if(x.action||x.parameters||x.page||x.role)throw new Blocked('清单规划不接受固定套件动作、快测入口或样板参数');
           const proposed=await this.tasks.plan(required(x.importId,'importId'),{host:x.host??'cli',
-            executionMode:x.executionMode,itemIds:x.itemIds,drafts:x.drafts,autoSeed:x.autoSeed},x.detail);
-          const recipes=await seedRequirements(this.config,x.host??'cli',proposed.seedTargets);
+            executionMode:x.executionMode,itemIds:x.itemIds,drafts:x.drafts,draftTests:x.draftTests,autoSeed:x.autoSeed,seedScope:x.seedScope},x.detail);
+          const recipes=proposed.seed.recipes??await seedRequirements(this.config,x.host??'cli',proposed.seedTargets);
           return {...proposed,seed:{...proposed.seed,recipes}};
         }
         const p = await this.makePlan(x);
-        if(p.smoke)return {...(x.detail?p:planView(p)),planId:p.id,
+        const progressUrl=await this.progress.url(projectPlan(p));
+        if(p.smoke)return {...(x.detail?p:planView(p)),planId:p.id,progressUrl,
           seed:p.smoke.seedPlan?{...seedPreview([p.smoke.seedPlan]),
             recipes:await seedRequirements(this.config,x.host??'cli',[p.smoke.seedPlan])}:undefined,
-          next:p.executionMode==='native'?'test_status.observe':isPluginHost(p.host)?'test_task.start':'run'};
-        return x.detail ? { ...planView(p), cases: p.cases } : planView(p);
+          next:p.gaps.length?'blocked':p.executionMode==='native'?'test_status.observe':isPluginHost(p.host)?'test_task.start':'run'};
+        return {...planView(p),...(x.detail?{cases:p.cases}:{}),progressUrl};
       }
       case 'run': {
-        if(x.planId&&(x.action||x.suite||x.importId||x.executionMode||x.parameters||x.page||x.role||x.autoSeed!==undefined))
+        if(x.planId&&(x.action||x.suite||x.importId||x.executionMode||x.parameters||x.page||x.role||x.autoSeed!==undefined||x.draftTests!==undefined))
           throw new Blocked('已有计划不可替换范围、参数或执行方式');
         const p = x.planId ? this.store.get<Plan>('plan', x.planId) : await this.makePlan(x);
         if(p.smoke&&this.store.get<SmokeDispatch>('smoke-dispatch',p.id).state!=='PLANNED')
@@ -1089,14 +1308,7 @@ export class Service {
         if (b.status !== 'AWAITING_CONFIRMATION' || x.confirm !== b.batch) throw new Blocked('批次未确认或已启动');
         return this.start(b,x.auditValue);
       }
-      case 'resume': {
-        const b = this.current(x.runId,x.host);
-        if(b.task)throw new Blocked('清单子批次只能从任务断点继续');
-        if (!['BLOCKED', 'PAUSED'].includes(b.status) || (b.pending && !b.pending.taskId)) {
-          throw new Blocked('不可原地重试，请核对写入结果');
-        }
-        return this.start(b,x.auditValue);
-      }
+      case 'resume':return this.resume(this.current(x.runId,x.host),x.auditValue);
       case 'rerun': {
         const b = this.current(x.runId,x.host);
         if(b.plan.smoke)throw new Blocked('请用原 action 或 page 重新规划一次快测');
@@ -1109,6 +1321,7 @@ export class Service {
         this.progress.close();
         await this.browser?.close();
         await this.lookClient?.close().catch(() => {});
+        this.health.close();
         this.store.close();
         return { status: 'STOPPED' };
       default:

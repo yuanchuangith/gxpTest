@@ -25,6 +25,7 @@ cli.command('set-account').description('本人在本机终端登记或更新专�
   .option('--role <role>','单个逻辑角色（不指定范围时默认为 drafter）')
   .option('--roles <list>','同一账号的多个逻辑角色，用逗号分隔')
   .option('--identity <id>','指定测试账号 ID 的角色或并行泳道凭据')
+  .option('--identities <list>','用同一密码分别登记多个专用测试账号 ID，用逗号分隔')
   .action(async opts=>{
     if(!existsSync(configPath)) throw new Error('请先配置并核实隔离测试环境');
     const config=loadConfig();
@@ -32,18 +33,22 @@ cli.command('set-account').description('本人在本机终端登记或更新专�
     if(!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请本人在交互式终端登记测试账号');
     const site=new URL(config.browser.baseUrl);
     console.log('请确认隔离测试站点：', site.origin, '环境：',config.environment,'角色：',roles.join('、'));
+    if(opts.identities!==undefined)console.log('分别登记以下测试账号，使用同一密码：',opts.identities);
     if(site.protocol==='http:') console.log('此站点使用 HTTP，传输未经加密，仅使用该环境的专用测试密码。');
     const muted=new Writable({write(_chunk,_encoding,done){done()}});
     const reader=createInterface({input:process.stdin,output:muted,terminal:true,historySize:0});
     try {
-      process.stdout.write('测试用户名（不回显，直接回车取消）：');
-      const username=await reader.question('');
-      if(!username.trim())return;
+      let username:string|undefined;
+      if(opts.identities===undefined){
+        process.stdout.write('测试用户名（不回显，直接回车取消）：');
+        username=await reader.question('');
+        if(!username.trim())throw new Error('已取消登记，未更新测试账号');
+      }
       process.stdout.write('\n测试密码（不回显，直接回车取消）：');
       const password=await reader.question('');
-      if(!password)return;
+      if(!password.trim())throw new Error('已取消登记，未更新测试账号');
       saveAccount(config,opts,username,password);
-      console.log('\n已登记 '+roles.length+' 个角色。下次登录时生效，已有登录会话不会自动切换。');
+      console.log('\n已登记并读回 '+roles.length+' 个角色的凭据。下次登录时生效，已有登录会话不会自动切换。');
     } finally {reader.close();process.stdout.write('\n')}
   });
 cli.command('remove-account').description('清理当前站点的凭据绑定，不关闭已有会话')
@@ -54,7 +59,7 @@ cli.command('remove-account').description('清理当前站点的凭据绑定，�
     print({removed:removeAccount(loadConfig(),opts)});
   });
 for(const [name,text] of Object.entries({start:'启动常驻服务',stop:'退出浏览器及常驻服务',doctor:'检查环境'})){
-  cli.command(name).description(text).option('--detail','同时读取已安装 Look 项目标识')
+  cli.command(name).description(text).option('--detail','同时检查 Look 项目、角色凭据及未就绪原因 credentialIssues')
     .action(opts=>send({op:name,...opts}));
 }
 cli.command('draft').description('起草账号：打开文件变更新增，试填空白文本并计时，不保存')
@@ -75,6 +80,7 @@ issue.command('update').requiredOption('--issue-id <id>').requiredOption('--note
   .action(opts=>send({op:'issue',issue:{kind:'update',...opts}}));
 for(const name of ['login','session','view','learn','discover','inspect']){
   const cmd=cli.command(name).option('--role <role>','逻辑角色','drafter');
+  if(name==='login'||name==='session')cmd.option('--lane-id <lane>','按指定泳道绑定角色和账号');
   if(name==='login')cmd.option('--no-headless','本人显式打开可见专用窗口').option('--manual','由本人登录，不自动填写');
   if(name==='view')cmd.description('生成当前测试页只读快照链接，仅本机可看，90 秒有效');
   if(name==='inspect')cmd.requiredOption('--component <key>');
@@ -83,6 +89,10 @@ for(const name of ['login','session','view','learn','discover','inspect']){
   if(name==='discover')cmd.option('--view <static|runtime|cached>','页面地图来源','static');
   cmd.action(opts=>send({op:name,...opts}));
 }
+cli.command('review-candidates').description('仅在已核实的起草会话比对参考实例与任务监控，不写入或授权')
+  .requiredOption('--flow <flow>','change / new / revision / reissue / recordApply')
+  .option('--lane-id <lane>','核对指定泳道的起草账号')
+  .action(({flow,laneId})=>send({op:'review_candidates',reviewFlow:flow,laneId}));
 cli.command('import').requiredOption('--review-spec <path>','Write 单版文件或交接目录；验收清单使用进度.json')
   .option('--checklist <path>','原始测试清单 Markdown，供清单验收回写')
   .option('--manual-cases <path>','人工测试用例 Markdown，默认查找交接目录下的验收文件')
@@ -95,6 +105,7 @@ for(const name of ['plan','run']){
   const cmd=cli.command(name).option('--action <code>').option('--suite <name>',suites.join(' / '))
     .option('--page <route>','smoke 业务地图路由').option('--role <role>','smoke 测试角色')
     .option('--auto-seed','允许定向 smoke 缺数据时按已标定的上游流程造数及审批')
+    .option('--draft-tests','仅在明确要求测试草稿时：执行主单暂存、重开和草稿断言')
     .option('--execution-mode <mode>','dedicated / native')
     .option('--parameters <path>','本次样板业务参数 JSON 路径')
     .option('--import-id <uuid>','导入凭据');
@@ -110,7 +121,7 @@ for(const name of ['plan','run']){
       if(opts.executionMode==='native')throw new Error('原生清单任务请在 Codex 或 Antigravity 宿主中规划');
       if(opts.drafts)opts.drafts=JSON.parse(readFileSync(opts.drafts,'utf8').replace(/^\uFEFF/,''));
     }else if(opts.itemIds||opts.drafts)throw new Error('--item-ids 和 --drafts 只适用于 --suite acceptance');
-    if(opts.planId&&(opts.suite||opts.action||opts.importId||reviewSpec||opts.parameters||opts.executionMode||opts.page||opts.role||opts.autoSeed))
+    if(opts.planId&&(opts.suite||opts.action||opts.importId||reviewSpec||opts.parameters||opts.executionMode||opts.page||opts.role||opts.autoSeed||opts.draftTests))
       throw new Error('已有计划不允许替换范围、参数或执行模式');
     if(opts.parameters)opts.parameters=scenarioSchema.parse(JSON.parse(readFileSync(opts.parameters,'utf8').replace(/^\uFEFF/,'')));
     if(reviewSpec){

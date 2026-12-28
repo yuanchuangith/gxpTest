@@ -1,7 +1,7 @@
 {
   "name": "gxp-test",
-  "version": "0.12.0",
-  "description": "用常驻 Playwright 快测单个 GXP 动作、页面或批量验收清单。用 Look 核库、跟踪进度并回传失败证据，内置浏览器补充视觉排查。",
+  "version": "0.16.2",
+  "description": "用常驻 Playwright 并行测试 GXP 动作、页面和验收清单。普通流程在原页发起，总控制台可查看各账号、任务、回执和技能健康。仅明确指定时使用内置浏览器。",
   "author": {
     "name": "Local developer"
   },

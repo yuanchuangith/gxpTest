@@ -35,6 +35,8 @@ function verify(name, dir, manifest, expected, guide) {
   const config=JSON.parse(read(dir,codex?'.mcp.json':'mcp_config.json'));
   const host=config.mcpServers[codex?'gxp-test':'cpmtest'].env?.CPMTEST_HOST;
   if(host!==name.toLowerCase())throw new Error(name+' MCP 宿主不匹配');
+  const project=JSON.parse(read(dir,'scripts/project.json')).project;
+  if(path.resolve(project)!==path.resolve(root))throw new Error(name+' MCP 未指向本次构建的项目');
   const common=[skill, refs+'operations.md', refs+'business-map-guide.md',refs+'pilots.md',refs+'acceptance.md',
     refs+'browser.md','scripts/start_mcp.mjs','dist/adapters/native-ui.js'];
   for (const file of common) {

@@ -10,7 +10,7 @@ import { smokePageErrors } from '../defect/smoke.js';
 import { runBatch } from './runner.js';
 import { folder } from '../reports/index.js';
 import { Learning, type LearningScope } from '../map/learning.js';
-import { menuEntry } from '../map/menu.js';
+import { configuredPage, navigatePage } from '../browser/navigation.js';
 import type { Store } from '../storage/index.js';
 
 export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,maps:BusinessMapEngine,save:(critical?:boolean)=>void,store:Store){
@@ -106,28 +106,23 @@ export async function runSmoke(b:Batch,browser:BrowserDriver,look:LookClient,map
     }
   };
   const driver:Driver={
+    assertClean:browser.assertClean?.bind(browser),
     diagnosticPage:browser.diagnosticPage?.bind(browser),abortLane:browser.abortLane?.bind(browser),
     requestHuman:browser.requestHuman?.bind(browser),
     waitForHandback:browser.waitForHandback?.bind(browser),
     session:browser.session.bind(browser),screenshot:browser.screenshot.bind(browser),
     readTasks:browser.readTasks.bind(browser),executeBatch:browser.executeBatch.bind(browser),
     execute:async(as,step)=>{
-      if(step.action==='open'&&step.component===page&&!b.config.browser.pages[page]){
-        const aliases=menuEntry(page,module)?.aliases??[];
-        const configured=aliases.find(k=>b.config.navigation[k]?.length||b.config.browser.pages[k]);
-        if(configured){
-          const nav=b.config.navigation[configured];
-          if(!nav?.length)return browser.execute(as,{action:'open',component:configured});
-          await browser.assertClean(as);
-          for(const action of nav)await browser.execute(as,action);
-          return;
-        }
+      if(step.action==='open'&&!step.guards?.length&&!step.write&&step.component===page&&!b.config.browser.pages[page]){
         const {projectId,appId,orgId}=b.config.look;
         const cache=new Learning(store).menu({environment:b.config.environment,origin:new URL(b.config.browser.baseUrl).origin,
           projectId,appId,orgId,role:as,identity:b.sessions[as].identity,host:b.host??'cli',
           mode:b.plan.executionMode??'dedicated',branchId:nodeId,runId:b.id,publications:pins},module,page,
           ()=>{const metrics=b.metrics??={};metrics.menuHits=(metrics.menuHits??0)+1});
-        await browser.openMenu(as,page,title,module,cache);
+        const mapped=()=>browser.openMenu(as,page,title,module,cache);
+        // The runner has already attempted the configured path, including aliases.
+        if(configuredPage(b.config,page,module).path?.length)await mapped();
+        else await navigatePage(browser,b.config,as,page,{module,mapped});
         return;
       }
       return browser.execute(as,step);

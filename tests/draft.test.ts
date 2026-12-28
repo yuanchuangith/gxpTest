@@ -26,8 +26,11 @@ const html=`<!doctype html><meta charset="utf-8">
 <div id="user">起草员</div><div id="org">机构甲</div>
 <div class="pageContainer_top"><a onclick="desk.hidden=true;list.hidden=false;">文件</a></div>
 <section id="desk" class="pageContainer_workbench--test">工作台</section>
-<section hidden id="list" class="pageContainer_doc--test">
-<button onclick="unexpected()">新增</button><button onclick="list.hidden=true;change.hidden=false">变更</button>
+<section hidden id="list" class="pageContainer_yishengxiaowenjian--test">
+<form class="GxpSmartTables"><div class="SmartTablesHeader"><div class="buttonsDiv">
+<label class="ant-radio-button-wrapper" onclick="unexpected()"><input class="ant-radio-button-input" type="radio">新增</label>
+<label class="ant-radio-button-wrapper" onclick="list.hidden=true;change.hidden=false"><input class="ant-radio-button-input" type="radio">变更</label>
+</div></div></form>
 </section>
 <section hidden id="change" class="pageContainer_wenjianbiangengliucheng--test">
 <div data-component-key="ChangeReason"><textarea data-component-key="ChangeReason"></textarea></div>

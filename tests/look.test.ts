@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { Reader } from '../src/integrations/transport.js';
+import { BindingMismatch, LookTransport, type Reader, type ReadTool } from '../src/integrations/transport.js';
+import { LookClient, type PublicationRefresh } from '../src/integrations/index.js';
 import { project, publications, sameRelease, type Scope } from '../src/integrations/catalog.js';
 import { Records, findOrg } from '../src/integrations/records.js';
 import { DmsChecks } from '../src/integrations/dms.js';
@@ -13,6 +14,118 @@ const reader=(responses:Record<string,unknown>, calls: Record<string,unknown>[]=
     calls.push(args);
     return schema.parse(responses[name]);
   }
+});
+
+describe('Look 发布绑定单次刷新',()=>{
+  const action={action_code:'Bk9ry46I',application_id:'dms',ref_id:'REF',action_name:'申请记录',action_type:'form'};
+  const route='shenqingjilu';
+  const changed={...scope,activation_id:'session-2',profile_revision:'two'};
+  const listing=(s:Scope,page='P',actions=[action])=>({
+    resolution_status:'unique',actions,evidence_binding:{...s,route,page_id:page,page_out_id:page+'-OUT'}
+  });
+  const mismatch={ok:false,error_code:'evidence_binding_mismatch'};
+  function fixture(respond:(tool:ReadTool,args:Record<string,unknown>)=>unknown,pending=false){
+    const calls:ReadTool[]=[],events:PublicationRefresh[]=[];
+    const owner=new LookClient({projectId:scope.project_id,appId:scope.app_id,orgId:'org',root:'offline',timeoutMs:3000,checks:{}});
+    const transport=new LookTransport('offline',3000);
+    Object.assign(transport,{client:{async callTool({name,arguments:args}:{name:ReadTool;arguments:Record<string,unknown>}){
+      calls.push(name);
+      const data=respond(name,args);
+      return {isError:data===mismatch,structuredContent:data};
+    }}});
+    Object.assign(owner,{reader:transport});
+    const look=owner.fork({pending:()=>pending,refreshed:event=>events.push(event)});
+    return {look,calls,events};
+  }
+  const projectPage=(s:Scope)=>({matches:[{route:'newdocument',application_id:s.app_id}],evidence_binding:s});
+  function version(s:Scope,design:string){
+    return {action,sync_status:'synchronized',current_published:{design_id:design,ref_id:action.ref_id,
+      data_sha256:'a'.repeat(64),csharp_sha256:'b'.repeat(64),used_by_runtime:true,version:'published',
+      evidence_binding:{...s,design_id:design,action_ref_id:action.ref_id,artifact_role:'published'}}};
+  }
+
+  it('发布读取失配后重取当前设计和范围，重建 expected_binding 并记录新旧证据',async()=>{
+    let current=scope;
+    const {look,calls,events}=fixture((tool,args)=>{
+      if(tool==='search_pages')return projectPage(current);
+      if(tool==='list_page_actions'){
+        expect(args.expected_binding).toEqual(current);
+        return listing(current);
+      }
+      if(tool==='get_design_versions')return version(current,current.profile_revision);
+      if(tool==='inspect_action'){
+        expect(args.expected_binding).toMatchObject({...current,design_id:current.profile_revision});
+        if(current===scope){current=changed;return mismatch}
+        return {nodes:[],evidence_complete:true};
+      }
+      throw new Error(tool);
+    });
+    const data=await look.discover(route);
+    expect(data.actions[0].designId).toBe('two');
+    expect(events).toEqual([{at:expect.any(String),from:{activationId:'session',profileRevision:'one',designId:'one'},
+      to:{activationId:'session-2',profileRevision:'two',designId:'two'}}]);
+    expect(data.publicationRefreshed).toEqual(events[0]);
+    expect(calls.filter(t=>t==='inspect_action')).toHaveLength(2);
+  });
+
+  it.each([false,true])('申请记录同应用同路由两个页面，只接受逐页核实相同动作 RefId；冲突=%s',async conflict=>{
+    const pages=['P1','P2'].map(page_id=>({page_id,out_id:page_id+'-OUT',application_id:'dms',route}));
+    const {look,calls,events}=fixture((tool,args)=>{
+      if(tool==='search_pages')return args.query===route?{matches:pages,evidence_binding:scope}:projectPage(scope);
+      if(tool==='list_page_actions'){
+        const page=String(args.page_identifier);
+        if(page===route)return {...mismatch,unverified_fields:['page_id']};
+        expect(args.expected_binding).toEqual({...scope,route,page_id:page,page_out_id:page+'-OUT'});
+        return listing(scope,page,page==='P2'&&conflict?[{...action,ref_id:'OTHER'}]:[action]);
+      }
+      if(tool==='get_design_versions')return version(scope,'current');
+      if(tool==='inspect_action')return {nodes:[],evidence_complete:true};
+      throw new Error(tool);
+    });
+    if(conflict)await expect(look.discover(route)).rejects.toThrow('没有一致');
+    else{
+      const data=await look.discoverPageMetadata(route);
+      expect(data.actions.map(a=>a.code)).toEqual([action.action_code]);
+      expect(data.pageId).toBeUndefined();expect(data.outId).toBeUndefined();
+      expect(events[0].to.pageIds).toEqual(['P1','P2']);
+    }
+    expect(calls.filter(t=>t==='list_page_actions')).toHaveLength(3);
+    expect(calls).not.toContain('readonly_sql');
+  });
+
+  it('核库刷新只替换绑定，不改变原机构和业务键',async()=>{
+    let current=scope;
+    const {look,calls,events}=fixture((tool,args)=>{
+      if(tool==='search_pages')return projectPage(current);
+      expect(tool).toBe('get_records');
+      expect(args.expected_binding).toEqual(current);
+      expect(args.filters).toEqual([{field:'id',value:'BATCH',operator:'eq'},{field:'orgId',value:'org',operator:'eq'}]);
+      if(current===scope){current=changed;return mismatch}
+      return {rows:[{id:'BATCH'}]};
+    });
+    const result=await look.assertDb({mode:'records',name:'probe',table:'gxp_dms_form',includeOrgScope:true,
+      filters:[{field:'id',operator:'eq',value:'{{batch}}'}],columns:['id'],expectRowCount:{exact:1}},{batch:'BATCH'});
+    expect(result.passed).toBe(true);
+    expect(calls).toEqual(['search_pages','get_records','search_pages','get_records']);
+    expect(events).toHaveLength(1);
+  });
+
+  it.each([true,false])('待核写入绝不换绑；其他失配最多重读一次 pending=%s',async pending=>{
+    const {look,calls,events}=fixture(tool=>tool==='search_pages'?projectPage(scope):mismatch,pending);
+    await expect(look.discover(route)).rejects.toThrow(BindingMismatch);
+    expect(calls).toEqual(Array(pending?1:2).fill(['search_pages','list_page_actions']).flat());
+    expect(events).toEqual([]);
+  });
+
+  it('刷新拒绝跨库；不会发出第二条业务查询',async()=>{
+    let current=scope;
+    const {look,calls}=fixture(tool=>{
+      if(tool==='search_pages')return projectPage(current);
+      current={...scope,database_scope:'c'.repeat(64)};return mismatch;
+    });
+    await expect(look.discover(route)).rejects.toThrow('数据库范围');
+    expect(calls).toEqual(['search_pages','list_page_actions','search_pages']);
+  });
 });
 describe('Look 证据与执行环境绑定',()=>{
   it('应用正确但项目不匹配时阻断',async()=>{
@@ -95,6 +208,26 @@ describe('DMS 回归样本',()=>{
       return {form_type:'pageRecord',allow_extend_edit:'Y',form_name:'b-子记录N'} as Record<string,string>;
     }},{batch:'b',changeNewRecordId:'main',changeNewDetailId:'detail',newFileCode:'F',newRecordId:'new'});
     await expect(dms.draft('new')).rejects.toThrow(AssertionFailure);
+  });
+  it('C4 保留修订甲乙原码，B6 改选后必须取得各自独立的正文版本',async()=>{
+    const vars={changeRevisionRecordId:'c',changeRevisionDetailId:'d',newDocumentId:'doc',newFileCode:'F',
+      revisionRecordId:'r',revisionInstance:'rev',newChildYCode:'CY',newChildNCode:'CN',
+      newChildYId:'oldY',newChildNId:'oldN',correctedFileVerId:'newN'};
+    let flag='N',version='newN';
+    const checks=new DmsChecks({async one(table,filter):Promise<Record<string,string>>{
+      if(table==='revision')return {incident:'rev',form_type:'pageRecord',allow_extend_edit:'N',file_code:'F',
+        doc_id:'doc',change_id:'c',change_details_id:'d'};
+      const side=(filter.id??filter.form_code).slice(-1);
+      if(filter.id)return {form_code:'C'+side,copy_ref_id:'old'+side,form_ver_id:'before'+side};
+      return {id:'r'+side,form_code:'C'+side,form_type:'pageRecord',copy_ref_id:'copy'+side,
+        allow_extend_edit:side==='N'?flag:'Y',form_ver_id:side==='N'?version:'newY'};
+    }},vars);
+    await expect(checks.launched('revision','preserve')).resolves.toMatchObject({revisionChildNId:'rN'});
+    await expect(checks.launched('revision','corrected')).rejects.toThrow(/allow_extend_edit/);
+    flag='Y';
+    await expect(checks.launched('revision','corrected')).resolves.toMatchObject({revisionChildNFileVerId:'newN'});
+    for(version of ['beforeN','newY','unrelated'])
+      await expect(checks.launched('revision','corrected')).rejects.toThrow(/独立的新正文版本/);
   });
   it('待生效不能当作正式生效',async()=>{
     const dms=new DmsChecks({async one() {

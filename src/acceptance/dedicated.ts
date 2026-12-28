@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { Blocked, type UiStep } from '../types.js';
-import { allowsSelfReview, type Settings } from '../config.js';
+import type { Settings } from '../config.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { TabControl } from '../browser/control.js';
 import type { AccountLeasePool } from '../browser/pool.js';
@@ -11,10 +11,13 @@ import { isPluginHost } from '../plans/scenario.js';
 import type { LookClient } from '../integrations/index.js';
 import type { Store } from '../storage/index.js';
 import type { IssueLog } from '../storage/issues.js';
-import { createBatch } from '../engine/batch.js';
+import { createBatch, resumeSettings } from '../engine/batch.js';
 import { assign, type Batch, type Driver, type Identity } from '../engine/model.js';
 import { runBatch } from '../engine/runner.js';
-import { ensurePrerequisites, seedTarget, type SeedContext } from '../engine/seeder.js';
+import { chainTarget, ensurePrerequisites, seedTarget, type SeedContext } from '../engine/seeder.js';
+import { calibrateWorkflow, discoverWorkflow, reuseWorkflowResults } from '../workflow/calibration.js';
+import { discoverParameters } from '../workflow/parameters.js';
+import { seedGoal, switchSeedInputs } from './seed-goals.js';
 import { canReview, type SharedSamples } from './scheduler.js';
 import { folder, report } from '../reports/index.js';
 import { component, Learning, type Discovery, type LearningScope } from '../map/learning.js';
@@ -22,9 +25,11 @@ import type { BusinessMapEngine } from '../map/resolver.js';
 import { publications, sameSession } from './native.js';
 import { attemptDir, reusable, type Outcome } from './results.js';
 import type { Assignment, Source } from './planner.js';
-import { bindRole, currentAttempt, seedCheckpoint, type Current, type TaskState } from './state.js';
-import { adaptivePlan, availableChoice, navigation } from './calibration.js';
+import { bindRole, currentAttempt, matrixEdit, seedCheckpoint, type Current, type TaskState } from './state.js';
+import { adaptivePlan, availableChoice, navigation, recordRequestControls } from './calibration.js';
 import { changeWrite, recordSwitch } from './change-proof.js';
+import { changeControls } from '../browser/change.js';
+import { hasChangeLaunch } from '../engine/change-launch.js';
 
 export type Runtime = {
   config:Settings; store:Store; issues:IssueLog;
@@ -45,14 +50,20 @@ export async function prepareBranch(runtime:Runtime,t:TaskState,c:Current,job:As
   const target=job.seedTarget;
   if(!target||c.seedValues)return;
   const attempt=currentAttempt(t,c)!;
-  if(attempt.seedPending||c.pending||c.receipts.length)throw new Blocked('已有业务回执，不能重新备样');
-  if(attempt.seed?.blocked)throw new Blocked('前置 '+attempt.seed.blocked.nodeId+'：'+attempt.seed.blocked.reason);
+  const original=matrixEdit(t,c);
+  const continuing=!!(target.chain&&(attempt.seedPending?.taskId||original));
+  if(attempt.seedPending&&!continuing||c.pending||c.receipts.length)throw new Blocked('已有业务回执，不能重新备样');
+  if(attempt.seed?.blocked&&!continuing)throw new Blocked('前置 '+attempt.seed.blocked.nodeId+'：'+attempt.seed.blocked.reason);
   const {maps,config,store}=runtime;
   const ctx=c.context;
   if(!ctx||!maps||ctx.role!==job.branch.role||!isPluginHost(t.host)||
      (job.mode!=='dedicated'&&job.mode!=='assisted')||target.autoSeed&&!t.autoSeed)
     throw new Blocked('备样需要本分支绑定的专用角色与原计划授权');
-  if(!isDeepStrictEqual(target,seedTarget(maps,target.module,target.targetNodeId,target.autoSeed)))
+  const goal=t.seedScope&&seedGoal(job.branch);
+  const expected=t.seedScope
+    ? goal&&chainTarget(job.branch.id,goal,t.seedScope)
+    : !target.chain&&seedTarget(maps,target.module,target.targetNodeId,target.autoSeed);
+  if(c.id!==job.branch.id||target.chain&&c.sharedProof||!isDeepStrictEqual(target,expected))
     throw new Blocked('前置数据或备样操作已变化，请重新规划');
   sameSession(t,ctx,config,c);
   look.setOrgId(ctx.orgId);
@@ -60,6 +71,7 @@ export async function prepareBranch(runtime:Runtime,t:TaskState,c:Current,job:As
     target:c.sharedProof?{...target,autoSeed:false}:target,
     maps,store,driver:runtime.browser(),look,host:t.host,runId:t.id,
     dir:path.resolve(attemptDir(t,c.runId),'seed'),role:ctx.role,session:ctx,prefix:c.lane?.prefix,
+    restartJournal:attempt.restartJournal,matrixEdit:original,
     config:{...config,look:{...config.look,orgId:ctx.orgId}},running:()=>t.status==='RUNNING'&&!runtime.signal?.aborted,
     bind(role,identity){
       runtime.signal?.throwIfAborted();
@@ -74,10 +86,19 @@ export async function prepareBranch(runtime:Runtime,t:TaskState,c:Current,job:As
   };
   const result=await (runtime.samples?.prepare(seed)??ensurePrerequisites(seed));
   runtime.signal?.throwIfAborted();
+  if(target.chain&&result.summary.status!=='READY')
+    throw new Blocked(result.summary.blocked?.reason??'未取得指定阶段的唯一备样回执');
   if(c.sharedProof&&(result.summary.status!=='READY'||!isDeepStrictEqual(result.values,c.sharedProof)))
     throw new Blocked('共享前置与已核实的业务键不一致，不能换样或在单账号泳道造数');
   // A read-only probe can miss: keep the original sample path, never pass
   // partial ancestor keys off as a verified target.
+  const stage=target.chain?.goal.stage;
+  if(stage==='S02'||stage==='S05'||stage==='S08'){
+    const edit=result.summary.edit;
+    if(!edit||edit.stage!==stage||ctx.role!==edit.role||edit.value!==result.values[stage==='S08'?'recordId':'newFileCode'])
+      throw new Blocked('备样未绑定本批起草人的原编辑页与业务键，保留断点，不换单');
+    c.page=edit.page;
+  }
   c.seedValues=result.summary.status==='READY'?result.values:{};
   persist();
 }
@@ -93,12 +114,16 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
   const previous=store.find<Batch>('run',c.runId);
   if(previous && (previous.task?.id!==t.id||previous.task.branchId!==c.id))throw new Blocked('批次不属于本任务');
   const sessions:Record<string,Identity>={};
+  const original=matrixEdit(t,c);
   const connect=async (role:string)=>{
     if(sessions[role])return;
+    if(original?.role===role&&!driver.hasBoundTab(role))
+      throw new Blocked('原审批选人页已丢失，不换号、重登或另建变更');
     const actual=await ensureSession(driver,role,config.automation);
     const orgId=actual.orgId??await look.resolveOrgByName(actual.orgName);
     const ctx={origin:new URL(config.browser.baseUrl).origin,role,...actual,orgId};
-    if(!previous)await driver.assertClean(role);
+    if(original?.role===role)await driver.assertEdit(original);
+    else if(!previous)await driver.assertClean(role);
     runtime.signal?.throwIfAborted();
     sameSession(t,ctx,config,c);
     bindRole(t,ctx,c);
@@ -109,14 +134,24 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
   look.setOrgId(c.context.orgId);
   c.pins=await publications(look,job,data,c.pins);
   runtime.signal?.throwIfAborted();
-  if(!previous){
+  if(!previous&&!original){
     const reused=reusable(store,t,job,c,data);
     if(reused)return reused;
   }
   const cfg=structuredClone(config);
   cfg.look.orgId=c.context.orgId;
-  const prepared=adaptive?await adaptivePlan(cfg,job,data):job.plan;
-  let plan=previous?.plan??prepared;
+  const seededSwitch=job.branch.id==='B2.switch'&&!!t.seedScope;
+  if(seededSwitch&&!previous&&(job.seedTarget?.chain?.goal.stage!=='S01'||
+      !isDeepStrictEqual(job.seedInputs,switchSeedInputs)||job.plan.cases.some(test=>test.id==='T01')))
+    throw new Blocked('B2 开关校验需要经授权的 S01 来源和已核实的明细、文件编号');
+  if(previous)for(const {name,value} of previous.plan.parameterEvidence??[])cfg.vars[name]=value;
+  if(adaptive&&job.branch.id==='B2.switch'&&!seededSwitch){
+    calibrateWorkflow(cfg);
+    if(previous)reuseWorkflowResults(cfg,previous.config);
+    else if(!cfg.workflow.change.approveResult)
+      await discoverWorkflow(cfg,'change',look,driver,sessions.drafter);
+  }
+  let plan=previous?.plan??(adaptive?await adaptivePlan(cfg,job,data):structuredClone(job.plan));
   let source:string|undefined;
   if(job.samplePlan&&!previous){
     const result=await look.check('dms.a4.probe',{loginAccount:c.context.identity});
@@ -124,27 +159,26 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     if(source){
       const owner=store.find<string>('claimed-source',source);
       if(owner&&owner!==c.runId)throw new Blocked('该待执行明细已由其他批次认领，先核查原草稿');
-      plan=job.samplePlan;
+      plan=structuredClone(job.samplePlan);
     }
   }
-  if(adaptive&&job.seedInputs){
-    // Adaptive compilation re-checks all variables, including those supplied
-    // by the map and already accounted for in the approved plan.
-    const provided=new Set(job.seedInputs.map(name=>'缺少测试参数：'+name));
-    plan.gaps=plan.gaps.filter(g=>!provided.has(g));
-  }
-  if(plan.gaps.length)throw new Blocked(plan.gaps.join('；'));
+  // Select the reusable source before looking up any T01-only parameters.
+  // Older stored plans may predate the authorization gap.
+  const create=c.id==='A4.children'&&plan.cases.slice(previous?.caseIndex??0).some(test=>test.id==='T01');
+  if(create&&(!t.autoSeed||t.seedScope)){
+    plan.gaps=[...new Set([...plan.gaps,'未授权新建 T01 变更，仅可复用现有来源'])];
+  }else if(!previous)plan.gaps=await discoverParameters(cfg,plan.gaps,look,plan,hasChangeLaunch(plan));
+  if(plan.gaps.length)throw new Blocked((create&&!previous?'未找到当前账号可复用的 A4 待执行变更；':'')+plan.gaps.join('；'));
   for(const role of plan.roles)await connect(role);
-  if(!canReview(plan,cfg,sessions)||adaptive&&job.branch.id==='B2.switch'&&Object.values(cfg.workflow.change.nodes)
-      .some(node=>node.roles.some(r=>sessions[r]?.identity===sessions.drafter.identity))&&
-      !allowsSelfReview(cfg.automation,sessions.drafter.identity))
+  if(!canReview(plan,cfg,sessions))
     throw new Blocked('审批与申请账号相同，缺少本机构的自审授权');
   if(previous && !isDeepStrictEqual(sessions,previous.sessions))throw new Blocked('恢复前的账号或机构与原批次不同');
   const learner=new Learning(store);
   const components=cfg.browser.components;
   const scope=(role:string)=>learningScope(config,t,c,job.mode,role);
-  if(previous && !isDeepStrictEqual(cfg,previous.config))throw new Blocked('原批次标定已变化，不能原地继续');
-  if(['loginAccount','a4SourceDetailId','newFileCode','a4DraftState'].some(name=>cfg.vars[name]))
+  if(previous)resumeSettings(previous,cfg);
+  if(['loginAccount','a4SourceDetailId','newFileCode','a4DraftState'].some(name=>cfg.vars[name])||
+      seededSwitch&&cfg.vars.changeNewDetailId)
     throw new Blocked('不能预置任务执行器绑定的业务键');
   runtime.signal?.throwIfAborted();
   if(source){
@@ -158,9 +192,13 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
   if(source)assign(batch.vars,'a4SourceDetailId',source);
   if(!previous&&job.seedTarget){
     await prepareBranch(runtime,t,c,job,look,persist);
-    for(const [key,value] of Object.entries(c.seedValues!))assign(batch.vars,key,value);
     const missing=job.seedInputs?.filter(name=>!c.seedValues![name])??[];
     if(missing.length)throw new Blocked('前置未提供测试参数：'+missing.join('、'));
+    const keys=seededSwitch?switchSeedInputs:Object.keys(c.seedValues!);
+    for(const key of keys)assign(batch.vars,key,c.seedValues![key]);
+    const seed=currentAttempt(t,c)?.seed;
+    if(seed?.parameterEvidence?.length||seed?.warnings?.length)
+      batch.seedParameters={parameterEvidence:seed.parameterEvidence,warnings:seed.warnings};
     if(c.preparing)return;
   }
   if(!['FINISHED','STOPPED'].includes(batch.status)){
@@ -170,7 +208,10 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     delete batch.message;
     const audits=auditRoles(sessions,cfg.automation);
     const count=(key:string,n=1)=>{(batch.metrics??={})[key]=(batch.metrics[key]??0)+n};
-    for(const audit of audits.values())audit.onConfirmed=n=>count('auditCount',n);
+    for(const audit of audits.values()){
+      audit.running=()=>t.status==='RUNNING'&&batch.status==='RUNNING'&&!runtime.signal?.aborted;
+      audit.onConfirmed=n=>count('auditCount',n);
+    }
     const standard=driver.forTask(components,audits);
     const views=new Map<string,BrowserDriver>();
     const controls=new Map<string,typeof components>();
@@ -178,7 +219,7 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     const learned=new Map<string,Set<string>>();
     const change=c.id==='B2.switch';
     for(const role of plan.roles){
-      const local={...components};
+      const local=role==='drafter'&&hasChangeLaunch(plan)?changeControls(components):{...components};
       const names=new Set<string>();
       for(const [name,binding] of Object.entries(learner.bindings(scope(role)))){
         const existing=components[name];
@@ -187,6 +228,7 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
         names.add(name);
       }
       learned.set(role,names);
+      if(adaptive&&c.id==='B1.1.request'&&runtime.maps)recordRequestControls(local,runtime.maps);
       controls.set(role,local);
       const view=driver.forTask(local,audits);
       views.set(role,view);
@@ -194,28 +236,38 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
     }
     const view=(role:string)=>views.get(role)??standard;
     const browser:Driver={
+      assertClean:role=>driver.assertClean(role),
       waitForHandback:driver.waitForHandback?.bind(driver),
       abortLane:()=>driver.abortLane(),
       requestHuman:role=>driver.requestHuman(role),
       diagnosticPage:(role,file)=>driver.diagnosticPage(role,file),
       session:(role,fresh)=>view(role).session(role,fresh),
       screenshot:(role,file)=>view(role).screenshot(role,file),
+      readChoices:(role,key,file)=>view(role).readChoices(role,key,file),
       readTasks:(role,key,search)=>paths.get(role)?.read(key,search)??view(role).readTasks(role,key,search),
+      flowMembers:(role,...args)=>view(role).flowMembers(role,...args),
+      checkSubmit:(role,step)=>view(role).checkSubmit(role,step),
+      bindEdit:(stage,value)=>view('drafter').bindEdit(stage,value),
+      assertEdit:edit=>view(edit.role).assertEdit(edit),
+      releaseEdit:edit=>view(edit.role).releaseEdit(edit),
+      flowTask:(role,target)=>view(role).flowTask(role,target),
+      prepareChange:(role,step,before)=>view(role).prepareChange(role,step,before),
       executeBatch:async(role,steps,options)=>{
         if(adaptive)count('batchSteps',steps.length);
         const result=await view(role).executeBatch(role,steps,options);
         for(const step of steps)if(learned.get(role)?.has(step.component))count('mappingHits');
         return result;
       },
-      execute:async(role,step)=>{
+      execute:async(role,step,signal)=>{
         if(adaptive)count('batchSteps');
-        if(adaptive&&step.action==='open'&&!cfg.browser.pages[step.component])
-          return paths.get(role)!.open(step.component);
-        if(change&&step.write&&!batch.pending?.taskId)
+        if(adaptive&&step.action==='open'&&!step.write&&!step.guards?.length&&!cfg.browser.pages[step.component])
+          return paths.get(role)!.open(step.component,step.flow);
+        if(change&&step.write&&!batch.pending?.taskId&&step.receipt!=='changeLaunch'&&step.receipt!=='directLaunch')
           return changeWrite(view(role),look,batch,role,step);
-        if(change&&adaptive)await availableChoice(view(role),role,step);
+        if(change&&adaptive&&controls.get(role)?.[step.component]?.kind!=='changeChoice')
+          await availableChoice(view(role),role,step);
         try{
-          const result=await view(role).execute(role,step);
+          const result=await view(role).execute(role,step,signal);
           if(learned.get(role)?.has(step.component))count('mappingHits');
           if(change)await recordSwitch(view(role),batch,job.branch,role,step);
           return result;
@@ -234,7 +286,7 @@ export async function dedicated(runtime:Runtime,t:TaskState,c:Current,job:Assign
           if(observed.length!==1||observed[0].control!==step.component)throw error;
           discovered.set(role,[...discovered.get(role)??[],...observed]);
           local[step.component]={...local[step.component],...component(observed[0])};
-          return view(role).execute(role,step);
+          return view(role).execute(role,step,signal);
         }
       }
     };

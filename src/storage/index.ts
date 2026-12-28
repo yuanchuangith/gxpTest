@@ -51,9 +51,41 @@ export class Store {
       }) as {body:string}[];
     return rows.map(row=>JSON.parse(row.body));
   }
+  /** Replay the health journal independently of the ten recent tasks in the
+   * dashboard. Insertion order also disambiguates simultaneous lane events. */
+  healthEvents<T>():T[]{
+    return this.db.prepare("SELECT body FROM documents WHERE kind='health-event' ORDER BY rowid").all()
+      .map(row=>JSON.parse(String(row.body)) as T);
+  }
   interrupted<T>():T[]{
     return this.db.prepare("SELECT body FROM documents WHERE kind='run' AND json_extract(body,'$.status') IN ('RUNNING','PAUSING','STOPPING')").all()
       .map(row=>JSON.parse(String(row.body)) as T);
+  }
+  interruptedTasks(){
+    return this.db.prepare(`SELECT id FROM documents WHERE kind='task' AND
+      json_extract(body,'$.status') IN ('RUNNING','NEEDS_BATCH','NEEDS_NATIVE','PAUSING','STOPPING')
+      ORDER BY changed,rowid`).all().map(row=>String(row.id));
+  }
+  // Rebuild only top-level dashboard views on startup. A checklist already
+  // includes its worker runs, and a promoted smoke plan has its own run/trace.
+  dashboardRecords(){
+    return this.db.prepare(`WITH views AS (
+      SELECT kind,id,changed,rowid AS position,
+        CASE WHEN kind='smoke-dispatch'
+          OR json_extract(body,'$.status') IN ('RUNNING','PAUSING','STOPPING','PAUSED','NEEDS_BATCH','NEEDS_NATIVE','OBSERVING','AWAITING_CONFIRMATION')
+          OR json_extract(body,'$.pending') IS NOT NULL OR json_extract(body,'$.current.pending') IS NOT NULL
+          OR EXISTS (SELECT 1 FROM json_each(body,'$.running') WHERE json_extract(value,'$.pending') IS NOT NULL)
+          OR (kind='task' AND json_extract(body,'$.status') IN ('STOPPED','BLOCKED') AND
+            EXISTS (SELECT 1 FROM json_each(body,'$.rows') WHERE json_extract(value,'$.attempts[#-1].seedPending') IS NOT NULL
+             OR json_extract(value,'$.attempts[#-1].pending') IS NOT NULL)) THEN 1 ELSE 0 END AS keep
+      FROM documents AS d WHERE kind IN ('task','trace')
+        OR (kind='run' AND json_extract(body,'$.task') IS NULL)
+        OR (kind='smoke-dispatch' AND json_extract(body,'$.state')='NEEDS_BATCH'
+          AND NOT EXISTS (SELECT 1 FROM documents WHERE kind='progress-target' AND id=d.id))
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY keep ORDER BY changed DESC,position DESC) AS n FROM views
+    ) SELECT kind,id FROM ranked WHERE keep=1 OR n<=10 ORDER BY changed,position`).all() as
+      {kind:'task'|'trace'|'run'|'smoke-dispatch';id:string}[];
   }
   close(){
     for(const {kind,id,value} of this.pending.values())this.put(kind,id,value);

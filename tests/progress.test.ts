@@ -1,14 +1,282 @@
 import { chromium } from 'playwright';
-import { expect,it } from 'vitest';
+import { expect,it,vi } from 'vitest';
 import { join } from 'node:path';
 import { request } from 'node:http';
-import { mkdtempSync,rmSync } from 'node:fs';
+import { mkdirSync,mkdtempSync,rmSync,statSync,symlinkSync,unlinkSync,writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/storage/index.js';
-import { Observations, ProgressHub, progressBrief, projectRun } from '../src/daemon/progress.js';
+import { TabControl } from '../src/browser/control.js';
+import { configSchema, sameExecutionSettings } from '../src/config.js';
+import { Observations, ProgressHub, progressBrief, projectPlan, projectRun } from '../src/daemon/progress.js';
 import { prepare } from '../src/engine/planner.js';
 import type { Batch } from '../src/engine/model.js';
 import { calibrated,dms,imported } from './pilot-fixtures.js';
+
+function appHub(dir:string,port=0){
+  return new ProgressHub(undefined,undefined,undefined,undefined,port,dir);
+}
+
+async function eventStream(url:string){
+  const response=await fetch(url,{signal:AbortSignal.timeout(8000)});
+  expect(response.status).toBe(200);
+  const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer='';
+  return {
+    close:()=>reader.cancel(),
+    async next(name:string){
+      for(;;){
+        const boundary=buffer.indexOf('\n\n');
+        if(boundary<0){
+          const chunk=await reader.read();
+          if(chunk.done)throw new Error('未收到 '+name);
+          buffer+=chunk.value;continue;
+        }
+        const event=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
+        if(event.split('\n').includes('event: '+name))return JSON.parse(event.split('data: ')[1]);
+      }
+    }
+  };
+}
+
+it('看板端口只接受非特权整数；同一目录重启复用地址，另一个服务占用端口时自动换用空闲端口',async()=>{
+  const portSchema=configSchema.shape.dashboard;
+  const config=calibrated(dms());
+  expect(sameExecutionSettings(config,{...config,dashboard:{port:19837}})).toBe(true);
+  expect(sameExecutionSettings(config,{...config,environment:'different',dashboard:{port:19837}})).toBe(false);
+  for(const port of [1024,19836,65535])expect(portSchema.safeParse({port}).success).toBe(true);
+  for(const port of [0,1023,65536,1024.5,'19836'])expect(portSchema.safeParse({port}).success).toBe(false);
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-port-'));
+  const first=appHub(dir);
+  let second:ProgressHub|undefined,again:ProgressHub|undefined;
+  try{
+    const {dashboardUrl}=await first.dashboard();
+    const {port,pathname}=new URL(dashboardUrl);
+    expect(pathname).toMatch(/^\/app\/[\da-f-]{36}$/);
+    const file=statSync(join(dir,'dashboard.json'));
+    expect(file.isFile()).toBe(true);
+    if(process.platform!=='win32')expect(file.mode&0o777).toBe(0o600);
+    second=appHub(join(dir,'other'),Number(port));
+    const fallback=await second.dashboard();
+    expect(fallback.dashboardPortFallback).toBe(true);
+    expect(new URL(fallback.dashboardUrl).port).not.toBe(port);
+    expect((await fetch(fallback.dashboardUrl)).status).toBe(200);
+    first.close();
+    again=appHub(dir,Number(port));
+    expect(await again.dashboard()).toEqual({dashboardUrl,dashboardPortFallback:false});
+    expect((await fetch(dashboardUrl)).status).toBe(200);
+  }finally{
+    first.close();second?.close();again?.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+it('看板拒绝链接和损坏的令牌文件，不替换有效配置或回显内容',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-path-'));
+  const file=join(dir,'dashboard.json');
+  const hub=appHub(dir);
+  try{
+    const target=join(dir,'target');
+    mkdirSync(target);
+    symlinkSync(target,file,'junction');
+    await expect(hub.dashboard()).rejects.toThrow('dashboard.json');
+    unlinkSync(file);
+    writeFileSync(file,'{"token":"unexpected-private-material"}');
+    await expect(hub.dashboard()).rejects.toThrow(/^本机 dashboard\.json [^a-z]+$/);
+  }finally{hub.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('应用首页、SSE、图标与安装清单只对正确本机入口生效，严禁跨源或向单任务路由混传参数',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-origin-'));
+  const hub=appHub(dir);
+  try{
+    const {dashboardUrl:url}=await hub.dashboard();
+    const {origin,pathname}=new URL(url);
+    const legacy=(await hub.url(projectRun(await project())))!;
+    for(const path of [origin,origin+'/app',origin+'/app/'+randomUUID(),url+'/',url+'?task=abc',
+      url+'/events?extra=1',legacy+'/events?task=abc',legacy+'/manifest.webmanifest',legacy+'/icon.svg']){
+      expect((await fetch(path)).status).toBe(404);
+    }
+    for(const path of [url,url+'/events',url+'/icon.svg',url+'/manifest.webmanifest',url+'/live/yuan1']){
+      expect((await fetch(path,{headers:{Origin:'https://other.invalid'}})).status).toBe(404);
+      expect((await fetch(path,{method:'POST'})).status).toBe(404);
+      for(const headers of [{Host:'localhost'},{'Sec-Fetch-Site':'cross-site'}]){
+        expect(await new Promise<number|undefined>((resolve,reject)=>{
+          request(path,{headers},response=>{resolve(response.statusCode);response.resume()}).on('error',reject).end();
+        })).toBe(404);
+      }
+    }
+    const page=await fetch(url);
+    const manifest=await fetch(url+'/manifest.webmanifest');
+    const icon=await fetch(url+'/icon.svg');
+    for(const res of [page,manifest,icon]){
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toContain('no-store');
+      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+      const policy=res.headers.get('content-security-policy');
+      for(const part of ["manifest-src 'self'","img-src 'self' data:","frame-ancestors 'none'","connect-src 'self'"])
+        expect(policy).toContain(part);
+    }
+    expect(await page.text()).toContain(pathname+'/manifest.webmanifest');
+    expect(manifest.headers.get('content-type')).toContain('application/manifest+json');
+    expect(await manifest.json()).toMatchObject({name:'GXP 验收看板',start_url:pathname,display:'standalone',
+      icons:expect.arrayContaining([expect.objectContaining({src:pathname+'/icon.svg'})])});
+    expect(icon.headers.get('content-type')).toContain('image/svg+xml');
+    expect(await icon.text()).toContain('<svg');
+    expect(await (await fetch(legacy)).text()).not.toContain(pathname);
+  }finally{hub.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('待机、运行、暂停、结束自动切换；手动选择只影响当前观看者，最近任务不返回会话资料',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-stream-')),hub=appHub(dir);
+  try{
+    const {dashboardUrl}=await hub.dashboard();
+    const events=dashboardUrl+'/events';
+    const follow=await eventStream(events);
+    expect(await follow.next('switch')).toEqual({id:null});
+    expect(await follow.next('recent')).toEqual([]);
+    const p=projectRun(await project());
+    p.status='PLANNED';
+    const legacy=await hub.url(p);
+    expect(await follow.next('recent')).toEqual([{id:p.id,title:p.title,status:p.status,updated:p.updated}]);
+    hub.publish({...p,status:'NEEDS_BATCH',seq:2});
+    expect(await follow.next('switch')).toEqual({id:p.id});
+    expect(await follow.next('snapshot')).toMatchObject({id:p.id,status:'NEEDS_BATCH'});
+    const pinned=await eventStream(events+'?task='+p.id);
+    expect(await pinned.next('snapshot')).toMatchObject({id:p.id,seq:2});
+    const other={...p,id:randomUUID(),status:'RUNNING',title:'另一批次'};
+    await hub.url(other);
+    expect(await follow.next('switch')).toEqual({id:other.id});
+    expect(await follow.next('snapshot')).toMatchObject({title:other.title});
+    hub.publish({...p,seq:3,status:'PAUSED',phase:'保持手动观察'});
+    expect(await pinned.next('delta')).toMatchObject({seq:3,phase:'保持手动观察'});
+    hub.publish({...other,status:'FINISHED',seq:2});
+    expect(await follow.next('switch')).toEqual({id:p.id});
+    expect(await follow.next('snapshot')).toMatchObject({status:'PAUSED'});
+    hub.publish({...p,status:'STOPPED',seq:4});
+    expect(await follow.next('switch')).toEqual({id:null});
+    expect(await pinned.next('delta')).toMatchObject({status:'STOPPED'});
+    expect((await fetch(legacy!)).status).toBe(200);
+    await Promise.all([follow.close(),pinned.close()]);
+  }finally{hub.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('128 分支大事件排空前连续核对会话、更新进度和切换任务，不断流也不丢断点',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-drain-')),hub=appHub(dir);
+  try{
+    const {dashboardUrl}=await hub.dashboard();
+    const p=projectRun(await project());
+    const url=await hub.url(p);
+    const [legacy,pinned,follow]=await Promise.all([
+      eventStream(url+'/events'),eventStream(dashboardUrl+'/events?task='+p.id),eventStream(dashboardUrl+'/events')
+    ]);
+    for(const stream of [legacy,pinned,follow])await stream.next('snapshot');
+    const cases=Array.from({length:128},(_,i)=>({...p.cases[0],id:'B'+i,evidence:'核对记录类型'.repeat(64)}));
+    const big={...p,seq:2,cases};
+    // No await: the next events arrive before the first write can drain.
+    hub.publish(big);
+    hub.session(p.id,{role:'drafter',account:'yuan1',headless:true,stage:'blocked'});
+    hub.publish({...big,seq:3,phase:'会话待核'});
+    hub.publish({...big,seq:4,phase:'继续原页'});
+    const other={...p,id:randomUUID(),title:'另一任务'};
+    hub.register(other);
+    for(const stream of [legacy,pinned]){
+      expect(await stream.next('delta')).toMatchObject({seq:2});
+      const latest=await stream.next('snapshot');
+      expect(latest).toMatchObject({id:p.id,seq:4,phase:'继续原页',monitor:[{stage:'blocked'}]});
+      expect(latest.cases).toHaveLength(128);
+    }
+    expect(await follow.next('switch')).toEqual({id:other.id});
+    expect(await follow.next('snapshot')).toMatchObject({id:other.id});
+    expect((await follow.next('recent'))[0].id).toBe(other.id);
+    await follow.close();
+    hub.publish({...big,seq:5,phase:'读取下拉框'});
+    for(const stream of [legacy,pinned]){
+      expect(await stream.next('delta')).toMatchObject({seq:5,phase:'读取下拉框'});
+      await stream.close();
+    }
+  }finally{hub.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('应用直播只绑定指定的当前任务和账号，控制端额外要求同源和有效的观看授权，登录立即撤流',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-live-'));
+  const viewers=new Set<string>();
+  const control=new TabControl(()=>undefined,id=>id,'#user');
+  const hub=new ProgressHub(undefined,(id,account,send)=>{
+    viewers.add(id+account);send({state:'idle'});
+    return ()=>viewers.delete(id+account);
+  },control,undefined,0,dir);
+  try{
+    const {dashboardUrl}=await hub.dashboard();
+    const p=projectRun(await project());
+    p.lanes=[{id:'W1',accounts:['yuan1'],branchId:p.current!,step:'查看'}];
+    await hub.url(p);
+    const origin=new URL(dashboardUrl).origin;
+    const live=dashboardUrl+'/live/yuan1',query='?task='+p.id;
+    for(const path of [live+'?task=unknown',dashboardUrl+'/live/yuan2',dashboardUrl+'/live/yuan'])
+      expect((await fetch(path)).status).toBe(404);
+    const automatic=await fetch(live,{signal:AbortSignal.timeout(5000)});
+    await hub.url({...p,id:randomUUID()});
+    expect(await automatic.text()).toBe('data: {"state":"idle"}\n\n');
+    expect(viewers.size).toBe(0);
+    const stream=await fetch(live+query,{signal:AbortSignal.timeout(5000)});
+    expect(viewers).toEqual(new Set([p.id+'yuan1']));
+    const post=(site?:string)=>new Promise<number|undefined>((resolve,reject)=>{
+      const body=JSON.stringify({viewer:randomUUID(),revision:1,action:'stop'});
+      request(live+'/control'+query,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',
+        'Content-Length':Buffer.byteLength(body),...(site?{'Sec-Fetch-Site':site}:{})}},
+        res=>{resolve(res.statusCode);res.resume()}).on('error',reject).end(body);
+    });
+    expect(await post()).toBe(404);
+    expect(await post('cross-site')).toBe(404);
+    expect(await post('same-origin')).toBe(409);
+    hub.session(p.id,{stage:'challenge',headless:true,role:'drafter',account:'yuan1'});
+    expect(viewers.size).toBe(0);
+    expect(await stream.text()).toBe('data: {"state":"idle"}\n\n');
+    expect((await fetch(live+query)).status).toBe(404);
+    expect(await post('same-origin')).toBe(404);
+  }finally{hub.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+it('从手选计划跟到批次；重启只恢复中断后的顶层断点，不暴露子批次或自动开浏览器',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'gxp-app-restart-'));
+  vi.stubEnv('CPMTEST_HOME',dir);vi.resetModules();
+  const {Service}=await import('../src/daemon/service.js');
+  const b=await project();
+  let svc=new Service();
+  try{
+    const {dashboardUrl}=await svc.progress.dashboard();
+    const url=await svc.progress.url(projectPlan(b.plan));
+    const pinned=await eventStream(dashboardUrl+'/events?task='+b.plan.id);
+    expect(await pinned.next('switch')).toEqual({id:b.plan.id,pinned:true});
+    svc.progress.attach(b.plan.id,projectRun(b));
+    expect(await pinned.next('switch')).toEqual({id:b.id,pinned:true});
+    expect(await pinned.next('snapshot')).toMatchObject({id:b.id,status:'RUNNING'});
+    expect(await svc.progress.url(projectRun(b))).toBe(url);
+    await pinned.close();
+    svc.store.put('run',b.id,b);
+    const child=randomUUID();
+    svc.store.put('run',child,{...b,id:child,task:{id:randomUUID(),branchId:'T1'}});
+    await svc.handle({op:'stop'});
+    svc=new Service();
+    const restart=await svc.progress.dashboard();
+    expect(new URL(restart.dashboardUrl).pathname).toBe(new URL(dashboardUrl).pathname);
+    const events=await eventStream(restart.dashboardUrl+'/events');
+    expect(await events.next('switch')).toEqual({id:b.id});
+    const snapshot=await events.next('snapshot');
+    expect(snapshot).toMatchObject({id:b.id,status:'PAUSED',views:[]});
+    expect(JSON.stringify(snapshot)).not.toContain('do-not-publish');
+    expect((await events.next('recent')).map((p:{id:string})=>p.id)).toEqual([b.id]);
+    await events.close();
+    const status=await svc.handle({op:'doctor',host:'codex'});
+    expect(status).toMatchObject({dashboardUrl:restart.dashboardUrl,progressUrl:expect.stringContaining('/progress/'),
+      session:{open:false,pinned:false}});
+  }finally{
+    await svc.handle({op:'stop'});vi.unstubAllEnvs();vi.resetModules();
+    rmSync(dir,{recursive:true,force:true,maxRetries:3});
+  }
+},15000);
 
 async function project(){
   const parameters=dms(),config=calibrated(parameters);

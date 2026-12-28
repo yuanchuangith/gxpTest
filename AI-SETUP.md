@@ -14,6 +14,15 @@ npm run build
 
 `init` 仅首次执行，已有配置请直接编辑。默认配置是 `%LOCALAPPDATA%\GxpCpmTest\config.json`。先核实站点确为隔离测试环境，再填 `browser.baseUrl`、`browser.allowedOrigins` 和 `browser.roles.drafter`。不要直接信任[示例里的域名](config/environments.example.json)。登录密码、验证码、Cookie 不写入配置。
 
+### 把看板固定到桌面
+
+1. 运行 `.\gxp-test.cmd doctor` 或在插件中调用 `test_status({})`，复制返回的 **`dashboardUrl`**，用本机 Chrome 或 Edge 正常窗口打开。完整地址包含本机访问令牌，请勿转发。只输入端口会返回 404。
+2. 点右上角「安装应用」并确认。浏览器未显示按钮时，可从 Chrome 菜单选择「将网页安装为应用」，或在 Edge 的「应用」菜单中选择「将此站点作为应用安装」。打开独立窗口后可将它固定到任务栏。
+
+看板默认使用 `127.0.0.1:19836`。需要换端口时，在本机 `config.json` 顶层添加 `"dashboard": { "port": 19837 }`（整数 1024–65535），按第 4 节安全重启。首选端口已占用时，`dashboardPortFallback:true` 表示本次用了临时端口；用当前返回的地址查看，等恢复固定端口后再安装。不要删除或分享本机运行目录中的 `dashboard.json`。
+
+固定看板的「技能健康」按故障汇总，便于跨任务查找同一操作的失败、修复和复发记录。[查看证据和登记修复](docs/SKILL-HEALTH.md)不会打开业务页面或安排任务。
+
 ## 2. 两次登记，供八个角色使用
 
 先备份已有 `config.json`，把 `browser.headless` 设为 `true`，核对下表的 `browser.roles.<角色>.identity` 和账号策略。保留原 `account` 值和旧目录，已有有效凭据不用重新登记。不要用示例文件覆盖站点、机构、流程或页面设置。
@@ -50,13 +59,19 @@ npm run build
 
 用户名与密码存到当前用户的 Windows 凭据管理器，仍按环境、站点、角色和原 `account` 绑定。仅当某角色没有登记项且已指定 `identity` 时，执行器可复用同一身份下另一角色的合规凭据；已有错误绑定需本人修正。密码变更后重新运行 `set-account --identity` 更新对应组。`credentials.local.json` 只保存登记索引，不提交此文件，不向 MCP、对话、命令行参数或问题备注提供凭据。
 
-- **只更新部分角色**：用 `set-account --roles "departmentReviewer,qaReviewer"` 选择同一明确身份下的角色，或用 `set-account --role drafter` 更新一个角色。三个范围选项互斥；不传范围默认仅登记 `drafter`。
+- **只更新部分角色**：用 `set-account --roles "departmentReviewer,qaReviewer"` 选择同一明确身份下的角色，或用 `set-account --role drafter` 更新一个角色。`--role`、`--roles`、`--identity` 和 `--identities` 互斥；不传范围默认仅登记 `drafter`。
 - **清理旧绑定**：若需单独移除旧账号，先核对环境，再用 `.\gxp-test.cmd remove-account --identity yuan` 按实际登记的旧账号清理，不会按新分工删除 `yuan1` 或 `yuan2`。只清一个角色时用 `remove-account --role drafter`；这会清除该角色当前的绑定，不会退出已登录窗口。清理后重新登记受影响的角色。
 - **核对状态**：两端使用 `test_status({detail:true})`，或在终端运行 `.\gxp-test.cmd doctor --detail`。逐项检查八个角色的 `identity`、`hasCredential:true`、`policyBlocked:false`，并核对 `automation` 和 `pkgVersion`。这只说明凭据就绪，不能证明站点已登录。`policyBlocked:true` 时核对配置身份和旧绑定。若启用了允许名单，绑定到另一个允许账号也会被拒绝，请按角色指定的身份重新登记。若 `staleDaemon:true`，先按第 4 节处理旧服务。
 
+**登记后仍提示无法登录？** 用 `test_status({detail:true})` 或 `.\gxp-test.cmd doctor --detail` 查看 `credentialIssues` 中对应角色的原因。若活动旧服务不提供分类，`localReadiness` 仅表示本机配置自检，旧服务的任务状态仍单独保留。
+
+- `NOT_REGISTERED`：该身份在当前环境没有可用登记项。若七个角色都指向 `yuan2`，本人只需运行一次 `.\gxp-test.cmd set-account --identity yuan2`。看到「已登记并读回 7 个角色的凭据」后，用 `doctor --detail` 复查。登记在下次登录时生效，不必逐角色登录或重启服务。
+- `BINDING_CHANGED`、`IDENTITY_MISMATCH`：核对站点、环境、角色和测试账号，确认后重新登记。
+- `VAULT_MISSING`、`VAULT_UNAVAILABLE`、`VAULT_INVALID`：核对当前 Windows 用户和凭据管理器权限。不要在对话中粘贴凭据。
+
 ### 按需开启并行
 
-原配置不加 `automation.parallel` 就保持单路，`maxConcurrency:1` 也可关闭并行。需要提速时，先处理完在途任务、草稿和待核回执，保留原断点，备份配置：
+原配置不加 `automation.parallel` 就保持单路，`maxConcurrency:1` 也可关闭并行。若已配置至少两条泳道但上限仍为 1，`test_status({detail:true})` 和清单规划摘要都会返回 `parallelWarning`。需要提速时，先处理完在途任务、草稿和待核回执，保留原断点，备份配置：
 
 ```powershell
 $gxpHome = Join-Path $env:LOCALAPPDATA 'GxpCpmTest'
@@ -115,7 +130,18 @@ Copy-Item -LiteralPath (Join-Path $gxpHome 'config.json') -Destination (Join-Pat
 }
 ```
 
-配置生效后，由本人在终端补登第二组。无需给 `browser.roles` 添加虚构角色，也不要把原角色的 `identity` 改成新账号：
+**四个账号同时跑独立分支。** 对照[四账号配置片段](config/four-accounts.example.json)，只合并 `automation` 中需要的字段，保留原站点、角色、`account`、超时和排除策略。先核实各账号的机构和岗位，逐个删去 `parallel.singleRoles` 中未经批准的角色。示例允许四号做独立的起草操作；若 `yuan2` 或 `yuan4` 只获准复核，先去掉相应的 `drafter`。示例的 `selfReviewGrants:[]` 沿用 `accountId:"yuan1"`，仅允许该账号在获准节点自审。要停用自审请设 `allowSelfReview:false`；要启用双起草人自审则按[审批节点授权](docs/WORKFLOW.md#按账号和机构授权自审)逐项登记。
+
+- 两个双人组且 `maxConcurrency:4` 时，独立单人分支按 `W1-A`、`W1-B`、`W2-A`、`W2-B` 分别绑定 `yuan1` 至 `yuan4`。只有列明角色的账号才参与分配；省略整张 `singleRoles` 表时，每对默认仅起草号承接 `drafter`，复核号承接其余角色。
+- 单人分支不能自审或借用另一号签名。涉及流程、双签等工作仍按 `W1`、`W2` 整组占用。保留 `maxConcurrency:2` 就只使用原双人组，四个账号不会拆开。
+
+配置核实后，由本人在交互式终端补登第二组。若两号共用同一测试密码，使用下面一条命令；核对站点、角色和账号后，只输入一次密码，不回显。执行器使用配置中的各自账号 ID，独立存储并逐项读回，失败时撤销本组更新。原 `yuan1`、`yuan2` 不用重登，也不必改动 `browser.roles`。
+
+```powershell
+.\gxp-test.cmd set-account --identities "yuan3,yuan4"
+```
+
+若两号密码不同，改为逐个登记：
 
 ```powershell
 .\gxp-test.cmd set-account --identity yuan3
@@ -126,7 +152,7 @@ Copy-Item -LiteralPath (Join-Path $gxpHome 'config.json') -Destination (Join-Pat
 
 **卡顿阈值**按毫秒配置在 `automation` 下。`hangThresholdMs` 默认取 `20000` 与 `browser.timeoutMs` 的较大值，`hardTimeoutMs` 默认是预警值的两倍。若需调整，例如分别设为 `30000`、`60000`，硬超时须大于预警值。预警保留现场，硬超时隔离受影响的执行分支；按[异常与恢复](docs/WORKFLOW.md)核对后再继续。
 
-修改后按下节安全重启，再用 `.\gxp-test.cmd doctor --detail` 核对实际生效的 `automation.parallel` 和服务版本。回到单路只需移除 `parallel` 或设 `maxConcurrency:1`，不删除已有凭据或会话。
+修改后按下节安全重启，再用 `.\gxp-test.cmd doctor --detail` 核对实际生效的 `automation.parallel` 和服务版本。检查 `accounts.yuan1` 到 `accounts.yuan4` 的 `hasCredential` 和 `policyBlocked`；`issue` 提供缺失或无效原因。原 `roles` 仍只列八个业务角色。回到单路可将 `maxConcurrency` 设为 1，保留泳道及凭据索引。若彻底撤去第二组，须同时核对并移除仅适用于该组的授权。
 
 ### 登录与续接
 
@@ -138,14 +164,21 @@ Copy-Item -LiteralPath (Join-Path $gxpHome 'config.json') -Destination (Join-Pat
 
 缺凭据、遇验证码、OTP 或 MFA 时由本人接手。干净的临时无头登录页会关闭并给出提示。本人在插件中显式调用 `open_test_browser({role:"drafter",headless:false,autoLogin:false})`，或运行 `.\gxp-test.cmd login --role drafter --no-headless --manual`，把角色换成提示中的角色。已有会话保持原模式；若有草稿、弹窗或待核回执，先按[恢复规则](docs/WORKFLOW.md)处理，不要强制关窗。
 
-普通后台登录与会话核对：
+无活动任务且需要验证登录时，选目标账号下的一个角色即可。例如核对默认的 `yuan2`：
 
 ```powershell
-.\gxp-test.cmd login --role drafter
-.\gxp-test.cmd session --role drafter
+.\gxp-test.cmd login --role approver
+.\gxp-test.cmd session --role approver
 ```
 
-核对完整账号和默认机构。若无法识别，对照[身份与页面定位](docs/BROWSER.md)修正选择器。`@login` 只读取实际身份，不能作为批量登记的目标账号，也不自动切换机构或赋权。
+第一条看 `loggedIn:true`，第二条核对 `identity` 和 `orgName`。核对起草人时把两条命令的角色换成 `drafter`。`test_status` 返回的 `session.open` 只对应 `drafter`；[已恢复登录态](skills/gxp-test/references/operations.md#核实实际登录)时，`autoLoginAttempted:false` 是正常结果。若无法识别身份或机构，对照[身份与页面定位](docs/BROWSER.md)修正选择器。`@login` 只读取实际身份，不能作为批量登记的目标账号，也不自动切换机构或赋权。
+
+第二组按泳道核对，以下两条命令对应 `yuan3`；把角色都换成 `approver` 即核对 `yuan4`。先确认两个账号都是预期机构下的专用测试身份，再用于执行。
+
+```powershell
+.\gxp-test.cmd login --lane-id W2 --role drafter
+.\gxp-test.cmd session --lane-id W2 --role drafter
+```
 
 命令会自动启动或复用常驻服务。改过配置或需要切换现有会话的显示模式时，先确认没有活动任务，处理未保存内容并核对待核回执，再执行 `.\gxp-test.cmd stop`、`.\gxp-test.cmd start`，按需重新打开并检查 `session`。`stop` 会关闭所有专用浏览器。
 
@@ -192,7 +225,7 @@ agy plugin list
 
 > 用 gxp-test 核实测试站点和 Look 项目，复用专用测试窗口，检查当前页面、账号和机构，不执行写入。需要登录时交给我。
 
-两端默认使用常驻 Playwright：已标定路径整段执行，`NEEDS_BATCH` 时使用任务内 [batch 操作组](skills/gxp-test/references/acceptance.md)，无需单独安装 Playwright MCP。`NEEDS_NATIVE` 或独立的 PDF、排版排查才用 Codex 内置 IAB 或 Antigravity 内置 `browser` 子代理。已有单据不跨浏览器。两端共用[清单任务](docs/ACCEPTANCE.md)、回执、实时进度和报告。任务运行中可在 `progressUrl` 看板[观看或接管实时画面](docs/BROWSER.md#后台执行与查看页面)，按当前泳道或账号查看无头业务页。
+两端默认使用常驻 Playwright：已标定路径整段执行，`NEEDS_BATCH` 时使用任务内 [batch 操作组](skills/gxp-test/references/acceptance.md)，无需单独安装 Playwright MCP。缺少标定不会自动改走内置浏览器。仅显式选择 `native` 或独立排查 PDF、排版时，才用 Codex 内置 IAB 或 Antigravity 内置 `browser` 子代理。已有单据不跨浏览器。两端共用[清单任务](docs/ACCEPTANCE.md)、回执、实时进度和报告。任务运行中可在 `progressUrl` 看板[观看或接管实时画面](docs/BROWSER.md#后台执行与查看页面)，按当前泳道或账号查看无头业务页。
 
 插件声明 `CPMTEST_HOST=codex` 或 `antigravity`，按宿主注册工具。两端均不开放任意动态写入和批次确认。仅无宿主标识的旧版独立 MCP 可显式设置 `CPMTEST_ENABLE_LEGACY_BROWSER=1` 维护旧集成。
 
@@ -204,8 +237,8 @@ agy plugin list
 
 - **发布与机构。** 将 `look.root` 指向已选对测试项目的 Look 目录。执行 `.\gxp-test.cmd doctor --detail`，核对 `lookScope` 后填写 `look.projectId`、`look.appId`。重启后用 `.\gxp-test.cmd discover --page newdocument --view static` 查看发布动作。详见 [Look 配对](docs/LOOK.md)。
 - **只读入口。** 先用 `.\gxp-test.cmd plan --suite smoke --detail` 查看缺口，核准新增和修订两条空白起草路径。计划无缺口不代表控件已实测。
-- **业务写入。** 按[用例表](docs/CASES.md)设置本机构编号策略、文件类型、记录等级原码和预期提示，准备[测试附件](fixtures/README.md)。标定[审批节点、待办与已处理回执](docs/WORKFLOW.md)，配置测试接收名单 `recipients` 和对应 `recipientControls`。核对计划中各角色使用同一测试机构。不要绕过预览、签名或审批要求。
-- **前置样本。** 定向快测和清单的地图前置默认只复用现有数据。明确授权创建并审批测试变更后，可在规划时启用[按需造数](docs/CASES.md#按需造数)；原生模式不启用。
+- **业务写入。** 按[用例表](docs/CASES.md)准备固定值与[测试附件](fixtures/README.md)，核对同机构的角色和接收范围。在隔离环境，缺失的编号策略、文件类型和等级可在运行时探测；[动态审批](docs/WORKFLOW.md)只处理已核实的授权节点。未配置接收名单和控件时记录提示，已配置的白名单必须核对。不要绕过预览、签名或审批要求。
+- **前置样本。** 定向快测和清单的地图前置默认只复用现有数据。明确授权后，`autoSeed:true` 允许补建并审批新增变更；新清单还可用 `seedScope` 限定[备样阶段与全任务建单上限](docs/CASES.md#清单按阶段备样)。原生模式不造数。
 
 有本次 Write 交接时，用以下命令替代 README 的计划步骤：
 

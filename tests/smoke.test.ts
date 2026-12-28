@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener } from 'node:http';
+import { chromium } from 'playwright';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -65,7 +66,7 @@ it('只读规划异步预热无头进程和单条 Look 连接，不访问业务�
   expect(requests).toEqual([]);
 },20000);
 
-async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|'foreign'|'denied',parallel=false){
+async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|'foreign'|'denied',parallel:boolean|4=false,gxp=false){
   const dir=mkdtempSync(join(tmpdir(),'gxp-smoke-'));
   dispose.push(()=>rmSync(dir,{recursive:true,force:true,maxRetries:5}));
   vi.stubEnv('CPMTEST_HOME',dir);
@@ -77,9 +78,19 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     res.end(JSON.stringify({message:'other-origin-'+canary}));
   }):undefined;
   const observed=failure==='foreign'?'x3QippJQ':action;
+  const profile=gxp?identity.replace('<span id="user">yuan1</span>',`
+    <div class="inbiz-PersonalInfo-simpleview-infobox">
+      <img class="inbiz-PersonalInfo-simpleview-head-img" src="/gxp2/api/users/avatar?userId=31">
+      <div class="inbiz-PersonalInfo-simpleview-name" title="隔离起草人">隔离起草人</div>
+    </div>`):identity;
   const baseUrl=await listen((req,res)=>{
     const path=new URL(req.url!,'http://127.0.0.1').pathname;
     if(path!=='/favicon.ico')requests.push(req.method+' '+path);
+    if(path==='/gxp2/api/users/avatar')return res.end();
+    if(path==='/gxp2/api/users/getcurrentuserinfo'){
+      res.setHeader('Content-Type','application/json');
+      return res.end(JSON.stringify({result:0,data:{Account:'yuan1',Name:'隔离起草人',IdentityId:31}}));
+    }
     if(path==='/api/Execute/'+observed){
       res.writeHead(failure==='xhr'?500:200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({success:failure!=='xhr',message:failure==='xhr'?'取数失败':'ok',token:canary,
@@ -88,6 +99,11 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     }
     res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'});
     if(path==='/'){
+      if(gxp)return res.end(`<!doctype html>
+        <form><input type="text" id="account"><input type="text" id="pwd" name="password" style="-webkit-text-security:disc">
+          <input hidden id="verificationCode"><button type="button" id="sign-in"
+            onclick="if(account.value==='yuan1'&&pwd.value){this.form.remove();app.hidden=false}">登录</button>
+        </form><div hidden id="app">${profile}</div>`);
       if(failure==='denied')return res.end(identity.replace('yuan1','Yuan'));
       if(parallel)return res.end(`<!doctype html>
         <form onsubmit="event.preventDefault();this.remove();user.textContent=localStorage.account=this.elements.username.value;user.hidden=false">
@@ -98,7 +114,7 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
         <input name="username"><input type="password"><button type="submit">登 录</button>
       </form>${identity.replace('id="user"','hidden id="user"')}`);
     }
-    res.end(`<!doctype html>${identity}${parallel?'<script>user.textContent=localStorage.account</script>':''}${path==='/new'?`
+    res.end(`<!doctype html>${profile}${parallel?'<script>user.textContent=localStorage.account</script>':''}${path==='/new'?`
       <main class="pageContainer_newdocument--01">
         <button hidden data-component-key="DocChangeDetailId" id="pick">文件编号</button>
         <button data-component-key="submit" onclick="fetch('/write',{method:'POST'})">提交</button>
@@ -123,8 +139,15 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
   cfg.automation={accountId:'yuan1',allowSelfReview:true,allowedAccounts:['yuan1','yuan2'],
     excludedAccounts:['yuan'],dualSignAccounts:['Yuan','yuan1','yuan2']};
   if(parallel)cfg.automation.parallel={maxConcurrency:2,lanes:[]};
+  if(parallel===4){
+    const {automation}=JSON.parse(readFileSync('config/four-accounts.example.json','utf8'));
+    automation.parallel.singleRoles=Object.fromEntries(automation.allowedAccounts.map((id:string)=>[id,['drafter']]));
+    cfg.automation=automation;
+  }
+  if(gxp)cfg.browser.identitySelector='.inbiz-PersonalInfo-simpleview-name';
   writeFileSync(join(dir,'credentials.local.json'),JSON.stringify({roles:{
-    drafter:{username:'yuan1',password:canary},qa:{username:parallel?'yuan2':'Yuan',password:canary}
+    drafter:{username:'yuan1',password:canary},qa:{username:parallel?'yuan2':'Yuan',password:canary},
+    ...(parallel===4?{'lane.W2.drafter':{username:'yuan3',password:canary},'lane.W2.reviewer':{username:'yuan4',password:canary}}:{})
   }}));
   delete cfg.browser.orgHoverSelector;
   delete cfg.browser.pageSelector;
@@ -167,8 +190,141 @@ async function fixture(host:'codex'|'antigravity',failure?:'missing'|'db'|'xhr'|
     expect(JSON.stringify([result,...files]).includes(canary)).toBe(false);
     return result;
   };
-  return {plan,task,start,call,status,report,look,requests,canary,svc};
+  return {dir,plan,task,start,call,status,report,look,requests,canary,svc};
 }
+
+it('同一计划链接跟随 GXP 遮蔽表单登录、姓名核验、无头执行业务与终态，原编号可找回',async()=>{
+  const {plan,start,call,status,requests,canary}=await fixture('codex',undefined,false,true);
+  const {planId,progressUrl}=await plan({action,executionMode:'dedicated'});
+  expect(requests).toEqual([]);
+  await expect(call({op:'login',host:'antigravity',planId})).rejects.toThrow('宿主');
+  await expect(call({op:'login',role:'qaReviewer',planId})).rejects.toThrow('该角色');
+  const stream=await fetch(progressUrl+'/events',{signal:AbortSignal.timeout(18000)});
+  const reader=stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let received='';
+  try{
+    expect(await call({op:'login',role,planId})).toMatchObject({progressUrl,autoLoginAttempted:true,loggedIn:true});
+    expect((await fetch(progressUrl+'/live/yuan1')).status).toBe(404);
+    const run=await start(planId);
+    expect(run.progressUrl).toBe(progressUrl);
+    expect(await status(run.runId)).toMatchObject({status:'FINISHED',passed:true});
+    expect(await call({op:'status',planId})).toMatchObject({progressUrl,runId:run.runId,status:'FINISHED'});
+    while(!received.includes('"stage":"finished"')){
+      const part=await reader.read();
+      if(part.done)break;
+      received+=part.value;
+    }
+    const stages=Array.from(received.matchAll(/"stage":"([a-zA-Z]+)"/g),m=>m[1]);
+    expect([...new Set(stages)]).toEqual(['planned','launching','login','identity','signedIn','ready','finished']);
+    expect(received).toContain('"views":[{"account":"yuan1"');
+    expect(received).not.toContain(canary);
+    expect(received).not.toContain('隔离起草人');
+  }finally{await reader.cancel()}
+},25000);
+
+it('四个独立快测在真实无头页面核对各自账号，控制台一一对应；第五批等待与取消不影响四路',async()=>{
+  const {svc,plan,start,call,task,status,report,look,canary}=await fixture('codex',undefined,4);
+  const gate=Promise.withResolvers<void>();
+  const check=look.assertDb.getMockImplementation()!;
+  const accounts=new Set<string>();
+  look.assertDb.mockImplementation(async(spec,vars)=>{
+    accounts.add(vars.loginAccount);
+    await gate.promise;
+    return check(spec,vars);
+  });
+  const plans=await Promise.all(Array.from({length:5},()=>plan({page})));
+  const runs=await Promise.all(plans.slice(0,4).map(p=>start(p.planId)));
+  const ids=['yuan1','yuan2','yuan3','yuan4'];
+  try{
+    await vi.waitFor(()=>expect([...accounts].sort()).toEqual(ids),{timeout:20000,interval:100});
+    const extra=await start(plans[4].planId);
+    const state=await call({op:'doctor',detail:true});
+    expect(JSON.stringify(state)).not.toContain(canary);
+    expect(state.capacity).toBe(4);
+    expect(state.activeSmokes).toHaveLength(5);
+    expect(state.queue).toMatchObject([{id:extra.runId,blockedBy:runs[0].runId,reason:'等待账号租约'}]);
+    expect(state.instances).toHaveLength(4);
+    for(const [i,id] of ids.entries()){
+      const tab=svc.driver.livePage(id,true,runs[i].runId);
+      if(!tab||tab==='hidden')throw Error('未找到已核准页面：'+id);
+      expect(svc.driver.livePage(id,true,runs[(i+1)%runs.length].runId)).toBeUndefined();
+      expect(await tab.locator('#user').textContent()).toBe(id);
+      expect(state.instances[i]).toMatchObject({account:id,open:true,progressId:runs[i].runId,runId:runs[i].runId});
+      expect(state.accounts[id]).toMatchObject({identity:id,hasCredential:true,policyBlocked:false});
+    }
+    const viewer=await chromium.launch({headless:true,channel:'chrome'});
+    try{
+      const view=await viewer.newPage({viewport:{width:1320,height:1020}});
+      await view.goto(state.dashboardUrl);
+      await Promise.all(ids.map(id=>view.locator('#fleet-cards [data-account="'+id+'"] img').waitFor({timeout:6000})));
+      expect(await view.locator('#fleet-filter [data-group="live"] b').textContent()).toBe('4');
+      if(process.env.TASK_DASHBOARD_PREVIEW)
+        await view.screenshot({path:join(process.env.TASK_DASHBOARD_PREVIEW,'fleet-smoke.png')});
+      await view.locator('#fleet-cards [data-account="yuan3"]').click();
+      await view.locator('#monitor img').waitFor({timeout:6000});
+      expect(await view.locator('#browser-states').innerText()).toContain('yuan3');
+    }finally{await viewer.close()}
+    await task({action:'cancel',taskId:plans[4].planId});
+    expect(await status(extra.runId)).toMatchObject({status:'STOPPED'});
+    expect(svc.leases.snapshot().held).toHaveLength(4);
+  }finally{gate.resolve()}
+  for(const {runId} of runs){
+    expect(await status(runId)).toMatchObject({passed:true});
+    expect((await report(runId)).status).toBe('FINISHED');
+  }
+  expect(svc.leases.snapshot()).toEqual({held:[],waiting:[]});
+  const idle=await call({op:'doctor',detail:true});
+  expect(idle.instances.every((i:any)=>i.open&&!i.progressId&&!i.runId)).toBe(true);
+},40000);
+
+it('同池运行一份双人清单与两批单人快测，排队快测暂停后按原账号恢复',async()=>{
+  const {dir,plan,call,start,task,status,look,svc}=await fixture('codex',undefined,4);
+  const source=join(dir,'进度.json'),checklist=join(dir,'混合并行-测试全程清单.md'),manualCases=join(dir,'规则.md');
+  writeFileSync(checklist,'# 记录类型及限制编辑功能｜本次修改测试清单\n\n- [ ] **B8 属性变更入口（D-08）。**\n');
+  writeFileSync(manualCases,'| D-08 | 进入记录属性变更 | 不改变开关 |\n');
+  const actions=['CdeJBste','RdnrbHhJ'].map((code,i)=>({code,ref_id:'ref-'+code,plan_id:String(i).repeat(32)}));
+  writeFileSync(source,JSON.stringify({version_order:['actions'],actions}));
+  for(const {code,plan_id,ref_id} of actions){
+    const folder=join(dir,'动作',code,plan_id);
+    mkdirSync(folder,{recursive:true});
+    writeFileSync(join(folder,'验收证据.json'),JSON.stringify({plan_id,ref_id,action_code:code}));
+    writeFileSync(join(folder,'review_spec.json'),JSON.stringify({schema_version:1,revision:'v1',
+      requirements:[{id:'rule',text:'属性变更'}],scenarios:{schema_version:1,cases:[]}}));
+  }
+  const {importId}=await call({op:'import',source,checklist,manualCases});
+  const checklistPlan=await call({op:'plan',suite:'acceptance',importId});
+  const group=await start(checklistPlan.planId);
+  const taskId=group.taskId;
+  const gate=Promise.withResolvers<void>();
+  const check=look.assertDb.getMockImplementation()!;
+  const accounts=new Set<string>();
+  look.assertDb.mockImplementation(async(spec,vars)=>{
+    accounts.add(vars.loginAccount);
+    await gate.promise;
+    return check(spec,vars);
+  });
+  const runs:any[]=[];
+  try{
+    expect(group.readyBatches[0].accounts).toEqual(['yuan1','yuan2']);
+    const plans=await Promise.all([plan({action}),plan({page}),plan({page})]);
+    runs.push(...await Promise.all(plans.map(p=>start(p.planId))));
+    expect(runs.map(r=>r.lane)).toEqual(['W2-A','W2-B','W1-A']);
+    await vi.waitFor(()=>expect([...accounts].sort()).toEqual(['yuan3','yuan4']),{timeout:15000,interval:100});
+    const runId=runs[2].runId;
+    expect((await call({op:'status',runId})).queue.blockedBy).toBe(taskId+':B8.attribute');
+    await call({op:'pause',runId});
+    expect((await status(runId)).status).toBe('PAUSED');
+    expect(await call({op:'resume',runId})).toMatchObject({runId,lane:'W1-A',status:'RUNNING'});
+    expect(svc.leases.snapshot().waiting).toEqual([{owner:runId,accounts:['yuan1']}]);
+  }finally{
+    await task({action:'cancel',taskId});
+    gate.resolve();
+    await call({op:'status',taskId,waitFor:'settled'});
+  }
+  expect((await Promise.all(runs.map(r=>status(r.runId)))).map(r=>r.passed)).toEqual([true,true,true]);
+  expect([...accounts].sort()).toEqual(['yuan1','yuan3','yuan4']);
+  expect(svc.leases.snapshot()).toEqual({held:[],waiting:[]});
+},35000);
 
 it('真实双路 smoke 独立登录、无重复派发，第三批排队可取消且不影响当前两条泳道',async()=>{
   const {svc,plan,start,call,task,status,report,look,requests}=await fixture('codex',undefined,true);
@@ -227,7 +383,8 @@ it.each([
   expect(p.seed).toMatchObject({status:'PLANNED',created:[],reused:[],auditCount:0,
     planned:executionMode==='assisted'?['dms.doc_change_new']:[]});
   if(executionMode==='assisted'){
-    expect(p.seed.recipes).toMatchObject([{caseId:'T01',gaps:expect.arrayContaining(['待配置审批节点：change'])}]);
+    expect(p.seed.recipes).toMatchObject([{caseId:'T01',
+      warnings:expect.arrayContaining(['按本批实例核实审批节点：workflow.change.nodes'])}]);
     expect(p.gaps).toEqual([]);
   }
   expect(p).toMatchObject({planId:p.id,executionMode,smoke:{page,nodeId:'dms.doc_new',marker:'DocChangeDetailId'}});
@@ -270,7 +427,11 @@ it('原生快测不能由专用批次启动；页面路由不接受任意外站 
   const p=await plan({page,executionMode:'native'});
   expect(p.executionMode).toBe('native');
   await expect(call({op:'run',planId:p.planId})).rejects.toThrow('原生');
-  expect(await plan({page:'previewer.html'})).toMatchObject({executionMode:'native'});
+  const preview=await plan({page:'previewer.html'});
+  expect(preview).toMatchObject({executionMode:'dedicated',next:'blocked',
+    gaps:[expect.stringContaining('版式观察')]});
+  expect(await call({op:'status',planId:preview.planId})).toMatchObject({status:'BLOCKED',phase:preview.gaps[0]});
+  expect(await plan({page:'previewer.html',executionMode:'native'})).toMatchObject({executionMode:'native',next:'test_status.observe'});
   await expect(plan({page:'https://example.invalid/newdocument'})).rejects.toThrow();
   expect(requests).toEqual([]);
 });

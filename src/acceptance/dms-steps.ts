@@ -30,23 +30,27 @@ function child(ordinal:1|2,fill:boolean):UiStep[] {
     {action:'assertMessage',component:'formList',value:name}];
 }
 
-function reject(first:boolean):Step[] {
+function reject(first:boolean,draftTests:boolean):Step[] {
   const side=first?'a4First':'a4Second';
+  const guards=draftTests?draft:guard('fileCode','{{newFileCode}}');
+  const owner:UiStep={action:'assertValue',...guards[0]};
+  const check=draftTests?(first?'dms.a4.bothRejected':'dms.a4.secondRejected')
+    :(first?'dms.a4.directFirstRejected':'dms.a4.directSecondRejected');
   return [
-    {action:'assertValue',component:'recordId',value:'{{newRecordId}}'},
+    owner,
     {action:'assertValue',component:'allow_extend_edit',value:'N'},
     {action:'assertVisible',component:'submitNew'},
-    {action:'click',component:'submitNew',write:'submit',guards:draft,
+    {action:'click',component:'submitNew',write:'submit',guards,
       rejection:{component:'validationMessage',contains:['选择是否允许扩展编辑','{{'+side+'Name}}','{{'+side+'Code}}'],
-        check:first?'dms.a4.bothRejected':'dms.a4.secondRejected'}},
-    {action:'assertValue',component:'recordId',value:'{{newRecordId}}'},
+        check}},
+    {...owner},
     {action:'assertVisible',component:'submitNew'}
   ];
 }
 
 // Derive only the two setup operations. T03–T08 select pageRecord or fill both rows;
 // T09 submits the document and must never be a dependency of this negative case.
-export async function dmsSteps() {
+export async function dmsSteps(draftTests=false) {
   const url=new URL('../../cases/workflow/dms-full.json',import.meta.url);
   const fixed=caseSchema.array().parse(JSON.parse(await readFile(url,'utf8')));
   const pick=(id:string)=>structuredClone(fixed.find(c=>c.id===id)!);
@@ -64,7 +68,7 @@ export async function dmsSteps() {
   const load=pick('T02');
   load.dependsOn=[source.id];
   const negative:TestCase={
-    id:'A4.children',title:'主件否：双空、仅乙空分别发起，核对两次拦截后停稿',role:'drafter',
+    id:'A4.children',title:'主件否：双空、仅乙空分别发起，核对两次拦截后停止',role:'drafter',
     actions:['UnhVyDLx','aI0sWVQt','P8SLZAeQ','CdeJBste','T59xSe8b'],dependsOn:['T02'],
     steps:[
       {action:'select',component:'FormType',value:'documentRecord'},
@@ -76,23 +80,30 @@ export async function dmsSteps() {
       {action:'upload',component:'mainUpload',value:'{{mainFile}}',write:'upload',
         guards:guard('fileCode','{{newFileCode}}')},
       ...child(1,false), ...child(2,false),
-      {action:'click',component:'saveNew',write:'save',guards:guard('fileCode','{{newFileCode}}')},
-      {action:'capture',component:'recordId',saveAs:'newRecordId'},
-      {action:'db',check:'dms.a4.bothBlank'},
-      ...reject(true),
+      ...draftTests?[
+        {action:'click',component:'saveNew',write:'save',guards:guard('fileCode','{{newFileCode}}')},
+        {action:'capture',component:'recordId',saveAs:'newRecordId'},
+        {action:'db',check:'dms.a4.bothBlank'}
+      ] satisfies Step[]:[],
+      ...reject(true,draftTests),
       ...child(1,true),
-      {action:'click',component:'saveNew',write:'save',guards:draft},
-      {action:'db',check:'dms.a4.onlySecond'},
-      ...reject(false)
+      ...draftTests?[
+        {action:'click',component:'saveNew',write:'save',guards:draft},
+        {action:'db',check:'dms.a4.onlySecond'}
+      ] satisfies Step[]:[],
+      ...reject(false,draftTests)
     ]
   };
   // Only reuse the post-save, read-only portion. Upgrading the other child
   // (B6) and actually returning a task (T15) are separate business operations.
-  const t14=pick('T14');
-  const begin=t14.steps.findIndex(s=>s.action==='open'&&s.component==='draftList');
-  const reopen=t14.steps.slice(begin);
-  if (begin<0 || reopen.some(s=>s.action==='workflow'||s.action==='db'||s.write))
-    throw new Blocked('原修订重开步骤不再是只读路径');
+  const reopen:Step[]=[];
+  if(draftTests){
+    const t14=pick('T14');
+    const begin=t14.steps.findIndex(s=>s.action==='open'&&s.component==='draftList');
+    if(begin<0||t14.steps.slice(begin).some(s=>s.action==='workflow'||s.action==='db'||s.write))
+      throw new Blocked('原修订重开步骤不再是只读路径');
+    reopen.push(...t14.steps.slice(begin));
+  }
   const released=pick('T16');
   released.dependsOn=[];
   released.steps.unshift({action:'db',check:'dms.b7.originals'});

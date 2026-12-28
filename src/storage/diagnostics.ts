@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { home, type Settings } from '../config.js';
+import { home, version, type Settings } from '../config.js';
 import { Blocked } from '../types.js';
+import { healthEnvironment, reportHealth, type HealthScope } from './health-events.js';
 import type { BrowserDriver } from '../browser/index.js';
 import type { AccountLeasePool } from '../browser/pool.js';
+import type { PublicationWatch } from '../integrations/index.js';
 
 export type DiagnosticRef={path:string;summary:string;kind:'error'|'hang';at:string;screenshot?:string};
 export interface DiagnosticScope {
@@ -12,6 +15,8 @@ export interface DiagnosticScope {
   lane?:string;role?:string;identity?:string;driver?:Partial<Pick<BrowserDriver,'diagnosticPage'|'abortLane'>>;leases?:AccountLeasePool;
   onDiagnostic?:(ref:DiagnosticRef)=>void;
   onTimeout?:()=>void;
+  publication?:PublicationWatch;
+  health?:HealthScope;
 }
 type Active={scope:DiagnosticScope;beat:()=>void;child:()=>()=>void;abort:(error:Error)=>void;signal:AbortSignal;parent?:Active};
 const active=new AsyncLocalStorage<Active>();
@@ -89,10 +94,12 @@ function append(entry:object){
 }
 
 export function daemonError(action:string,error:unknown){
-  try{
-    append({at:new Date().toISOString(),kind:'error',action:label(action),
-      summary:label(error instanceof Error?error.message:error)});
-  }catch{console.error('本机诊断日志无法写入，请检查磁盘空间和目录权限')}
+  const environment=healthEnvironment();
+  const entry={eventId:randomUUID(),environment,version,at:new Date().toISOString(),kind:'error',
+    action:label(action),summary:label(error instanceof Error?error.message:error)};
+  try{append(entry)}catch{console.error('本机诊断日志无法写入，请检查磁盘空间和目录权限')}
+  reportHealth(environment,{kind:'observation',entry});
+  return entry.eventId;
 }
 
 function journal(scope:DiagnosticScope,kind:'error'|'hang',summary:string,stalledMs?:number){
@@ -102,7 +109,8 @@ function journal(scope:DiagnosticScope,kind:'error'|'hang',summary:string,stalle
   const file=path.join(dir,name+'-'+date.getTime()+'.json');
   const ref:DiagnosticRef={path:file,summary:label(summary),kind,at};
   const pool=scope.leases?.snapshot();
-  const facts={at,kind,summary:ref.summary,runId:label(scope.runId),lane:label(scope.lane),role:label(scope.role),
+  const facts={eventId:randomUUID(),environment:scope.config.environment,version,at,kind,
+    summary:ref.summary,runId:label(scope.runId),lane:label(scope.lane),role:label(scope.role),
     account:mask(scope.identity),caseId:label(scope.caseId),step:typeof scope.step==='number'?scope.step:label(scope.step),action:label(scope.action),stalledMs,
     leases:pool&&{held:pool.held.map(h=>({account:mask(h.account),owner:label(h.owner)})),
       waiting:pool.waiting.map(w=>({owner:label(w.owner),accounts:w.accounts.map(mask)}))}};
@@ -114,7 +122,9 @@ function journal(scope:DiagnosticScope,kind:'error'|'hang',summary:string,stalle
   };
   // Commit the minimal evidence before attempting to talk to a hung page.
   save({});
-  try{append({...facts,path:ref.path})}catch{console.error('无法追加本机诊断日志')}
+  const entry={...facts,path:ref.path};
+  try{append(entry)}catch{console.error('无法追加本机诊断日志')}
+  reportHealth(scope.config.environment,{kind:'observation',scope,entry});
   const capture=async()=>{
     if(!scope.driver?.diagnosticPage||!scope.role)return;
     const image=path.join(dir,(kind==='hang'?'hang-':'error-')+name+'.png');
@@ -125,10 +135,11 @@ function journal(scope:DiagnosticScope,kind:'error'|'hang',summary:string,stalle
   let timer:NodeJS.Timeout;
   const done=Promise.race([capture().catch(()=>{}),new Promise<void>(ok=>{timer=setTimeout(ok,1100)})])
     .finally(()=>clearTimeout(timer));
-  return {ref,done};
+  return {ref,done,eventId:facts.eventId};
 }
 
 export function heartbeat(){active.getStore()?.beat()}
+export function publicationWatch(){return active.getStore()?.scope.publication}
 // A voluntary handoff has no elapsed-step deadline. Suspend only the
 // current step, not another lane, a pending write, or the whole service.
 export async function waitForOperator<T>(done:Promise<T>):Promise<T>{
@@ -162,7 +173,8 @@ export async function diagnose(scope:DiagnosticScope,error:unknown):Promise<Diag
 export async function watch<T>(scope:DiagnosticScope,work:(signal:AbortSignal)=>Promise<T>):Promise<T>{
   const parent=active.getStore();
   if(executionAborted())throw new Blocked('执行已终止');
-  const current:DiagnosticScope={...parent?.scope,...scope};
+  const current:DiagnosticScope={...parent?.scope,...scope,health:scope.health};
+  const began=Date.now();
   const resume=parent?.child();
   const controller=new AbortController();
   const warn=current.config.automation?.hangThresholdMs??Math.max(20000,current.config.browser.timeoutMs);
@@ -171,6 +183,8 @@ export async function watch<T>(scope:DiagnosticScope,work:(signal:AbortSignal)=>
   let rejectTimeout:(error:Error)=>void;
   const failure=new Promise<never>((_,reject)=>{rejectTimeout=reject});
   let reported:DiagnosticRef|undefined;
+  let warningId:string;
+  const warnings:string[]=[];
   let closed=false,children=0;
   const clear=()=>{clearTimeout(warning);clearTimeout(stop)};
   const abort=(reason:Error)=>{
@@ -181,7 +195,9 @@ export async function watch<T>(scope:DiagnosticScope,work:(signal:AbortSignal)=>
   };
   const report=(since:number)=>{
     if(reported)return reported;
-    const {ref,done}=journal(current,'hang','步骤无进展：'+current.action,Date.now()-since);
+    const {ref,done,eventId}=journal(current,'hang','步骤无进展：'+current.action,Date.now()-since);
+    warningId=eventId;
+    warnings.push(eventId);
     reported=ref;
     current.onDiagnostic?.(ref);
     void done.then(()=>{if(!closed&&ref.screenshot)current.onDiagnostic?.(ref)});
@@ -196,6 +212,7 @@ export async function watch<T>(scope:DiagnosticScope,work:(signal:AbortSignal)=>
     stop=setTimeout(()=>{
       const ref=report(since);
       abort(new HangTimeout(ref,current.runId));
+      reportHealth(current.config.environment,{kind:'timeout',id:warningId});
       current.onTimeout?.();
       void current.driver?.abortLane?.().catch(()=>{});
     },hard);
@@ -207,8 +224,16 @@ export async function watch<T>(scope:DiagnosticScope,work:(signal:AbortSignal)=>
   parent?.signal.addEventListener('abort',cancel,{once:true});
   beat();
   try{
-    return await Promise.race([failure,active.run({scope:current,beat,child,abort,signal:controller.signal,parent},
+    const result=await Promise.race([failure,active.run({scope:current,beat,child,abort,signal:controller.signal,parent},
       ()=>work(controller.signal))]);
+    if(!controller.signal.aborted&&!executionAborted()){
+      for(const id of warnings)reportHealth(current.config.environment,{kind:'recovered',id,elapsedMs:Date.now()-began});
+    }
+    // A returned value alone does not prove that an operation ran. The
+    // executor owns the distinction between live success, skip and reuse.
+    if(current.health?.target&&current.health.verified&&!controller.signal.aborted&&!executionAborted())
+      reportHealth(current.config.environment,{kind:'success',scope:current,began});
+    return result;
   }catch(error){
     closed=true;clear();
     if(!controller.signal.aborted&&!executionAborted()){
@@ -225,7 +250,10 @@ export async function watchLook<T>(name:string,timeoutMs:number,work:()=>Promise
   const parent=active.getStore();
   const action='Look:'+name;
   if(parent){
-    try{return await watch({...parent.scope,action},work)}
+    // Preserve the task and original write checkpoint on nested failures,
+    // but a read probe can never verify its parent's business operation.
+    const health={...parent.scope.health,target:undefined,verified:undefined,receipt:undefined};
+    try{return await watch({...parent.scope,action,health},work)}
     catch(error){
       // A probe helper may catch an ordinary Look exception and try another
       // query. Never let that recovery path swallow a hard step timeout.
@@ -234,12 +262,18 @@ export async function watchLook<T>(name:string,timeoutMs:number,work:()=>Promise
     }
   }
   const warn=Math.max(timeoutMs,20000);
-  const timer=setTimeout(()=>daemonError(action,'Look 调用无进展，等待超时中止'),warn);
+  const began=Date.now();
+  let warningId:string|undefined;
+  const timer=setTimeout(()=>{warningId=daemonError(action,'Look 调用无进展，等待超时中止')},warn);
   let stop:NodeJS.Timeout;
   const deadline=new Promise<never>((_,reject)=>{
     stop=setTimeout(()=>reject(new Blocked('Look 调用卡死超时')),warn*2);
   });
-  try{return await Promise.race([work(),deadline])}
+  try{
+    const result=await Promise.race([work(),deadline]);
+    if(warningId)reportHealth(healthEnvironment(),{kind:'recovered',id:warningId,elapsedMs:Date.now()-began});
+    return result;
+  }
   catch(error){daemonError(action,error);throw error}
   finally{clearTimeout(timer);clearTimeout(stop!)}
 }

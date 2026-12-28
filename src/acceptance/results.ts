@@ -10,6 +10,7 @@ import type { Store } from '../storage/index.js';
 import type { IssueLog } from '../storage/issues.js';
 import { conclusion, currentAttempt, taskDir, type TaskState, type Current, type Row, type Attempt } from './state.js';
 import type { Assignment, Source } from './planner.js';
+import { breakdown } from './causes.js';
 
 export type Outcome = {status:Verdict;message:string;file?:string;issueId?:string;reused?:string;pending?:string;
   byItem?:Record<string,Verdict>};
@@ -74,9 +75,12 @@ export function saveEvidence(t:TaskState,c:Current,job:Assignment,outcome:Outcom
   writeFileSync(file,JSON.stringify({
     taskId:t.id,branch:job.branch.id,runId:c.runId,at:new Date().toISOString(),
     role:job.branch.role,original:job.branch.original,expect:job.branch.expect,
-    actions:job.branch.actions,rules:job.branch.rules,assertions:job.assertions,
+    actions:job.branch.actions,rules:job.branch.rules,assertions:job.assertions,omittedDraftChecks:job.branch.omittedDraftChecks,
     itemIds:job.itemIds,aliasAssertions:job.aliasAssertions,byItem:outcome.byItem,
     published:c.pins,receipts:c.receipts,pending:c.pending,checks:c.checks,device:c.deviceResults,
+    publicationRefreshed:currentAttempt(t,c)?.publicationRefreshed,
+    warnings:currentAttempt(t,c)?.warnings,
+    pendingDatabase:c.pending&&c.proof?.mode==='db'?c.proof:undefined,
     procedure:job.branch.procedure,observedAs:c.context,diagnostic:currentAttempt(t,c)?.diagnostic,
     facts,outcome:outcome.status,summary:outcome.message
   },null,2));
@@ -94,7 +98,8 @@ export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:
         record:JSON.parse(readFileSync(result,'utf8'))});
     }else store.put('accepted',row.id,null);
   }
-  const message=checkedError(outcome.message);
+  const omitted=job.branch.omittedDraftChecks;
+  const message=checkedError(outcome.message+(omitted?.length?'；未要求草稿专项，未执行：'+omitted.join('、'):''));
   const at=new Date().toISOString();
   row.status=outcome.status;
   row.byItem=outcome.byItem;
@@ -107,7 +112,10 @@ export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:
       const existing=row.issueId??store.issues<{issueId:string;state:string;actual:string}>({caseId:row.id})
         .find(i=>i.state!=='VERIFIED'&&i.actual===message)?.issueId;
       if(existing){
-        issues.handle({kind:'update',issueId:existing,state:'OPEN',note:message+'；本次证据：'+result});
+        // A previously blocked read can now prove a business failure. Keep
+        // the original evidence, but include it in business issue searches.
+        issues.handle({kind:'update',issueId:existing,state:'OPEN',
+          category:attempt.category==='business'?'business':undefined,note:message+'；本次证据：'+result});
         outcome.issueId=existing;
       }else{
         outcome.issueId=issues.recordAcceptance({title:row.title,actual:message,expected:job.branch.expect,runId:c.runId,
@@ -124,6 +132,21 @@ export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:
     issues.handle({kind:'update',issueId:row.issueId,state:'VERIFIED',note:'同一测试分支复测通过，证据：'+result});
   }
   t.lines.push({at,caseId:row.id,name:message,ms:Date.parse(at)-Date.parse(attempt.started),ok:row.status==='PASSED'});
+  updateItems(t,row,outcome,attempt.id,at,message,result);
+}
+
+// An unmet prerequisite is a real checklist result, but it is not a
+// browser run. Link to its source instead of creating an empty attempt,
+// another issue, and another diagnostic with the same text.
+export function recordBlocked(t:TaskState,row:Row){
+  const at=new Date().toISOString(),message=row.reason!;
+  const source=t.rows.find(r=>r.id===row.blockedBy?.branchId);
+  const prior=source?.attempts.at(-1);
+  t.lines.push({at,caseId:row.id,name:message,ok:false});
+  updateItems(t,row,{status:'BLOCKED',message},prior?.id??t.id,at,message,prior?.evidence??'');
+}
+
+function updateItems(t:TaskState,row:Row,outcome:Outcome,entry:string,at:string,message:string,result:string){
   for(const owner of row.itemIds??[row.itemId]){
     const item=t.items.find(i=>i.id===owner)!;
     const group=t.rows.filter(r=>(r.itemIds??[r.itemId]).includes(owner))
@@ -134,9 +157,9 @@ export function record(store:Store,issues:IssueLog,t:TaskState,job:Assignment,c:
     const status=historical && next!=='通过'&&next!=='不符合'?undefined:next;
     if(status)item.status=status;
     if(!outcome.reused){
-      const verdict=row.byItem?.[owner]??row.status;
+      const verdict=row.byItem?.[owner]??outcome.status;
       const text=verdict!==row.status?'原分支通过，其他主项的附加断言另计':message;
-      t.pendingChanges.push({itemId:owner,branchId:row.id,entryId:attempt.id+':'+owner+':'+row.id,
+      t.pendingChanges.push({itemId:owner,branchId:row.id,entryId:entry+':'+owner+':'+row.id,
         outcome:verdict,itemStatus:status,summary:at.slice(0,10)+' · '+text+(outcome.issueId?' · '+outcome.issueId:''),evidence:result});
     }
   }
@@ -172,10 +195,8 @@ export function summaryResult(id:string,rows:Row[],conflict?:string):Outcome {
   switch(id){
     case 'F1':return verdict(!missing.length&&!unverified.length,'逐项核验：'+data.length+' 个适用分支，缺证 '+missing.length+'，待核 '+unverified.length);
     case 'F2':{
-      const categories={business:'业务',environment:'环境',script:'脚本',prerequisite:'缺前置',unverified:'证据不足'};
-      const counts=Object.entries(categories).map(([key,name])=>
-        name+' '+data.filter(r=>r.attempts.at(-1)?.category===key).length);
-      return verdict(!missing.length&&!failed.length&&!unverified.length,counts.join('，')+'；无改前基线不推定归因');
+      const counts=breakdown(data).causes.map(({label,count})=>label+' '+count);
+      return verdict(!missing.length&&!failed.length&&!unverified.length,(counts.join('，')||'无异常分支')+'；无改前基线不推定归因');
     }
     case 'F3':{
       const blocked=unverified.filter(r=>r.status==='BLOCKED').length;

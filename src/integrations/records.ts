@@ -14,6 +14,7 @@ export function orgColumn(table: string) {
 }
 
 const tables = {
+  levels:'gxp_dms_sys_record_type_level_config',
   change: 'gxp_dms_flow_document_change',
   detail: 'gxp_dms_document_change_detailed',
   new: 'gxp_dms_flow_new_document',
@@ -122,6 +123,31 @@ export class Records {
     },z.object({rows:z.array(rowShape),truncated:z.literal(false)}));
     if (response.rows.length!==1) throw new Blocked('未唯一定位 A4 草稿及其变更');
     return response.rows[0];
+  }
+
+  async unsubmittedRevision(vars:Values){
+    if(!this.org.trim()||this.org.startsWith('@'))throw new Blocked('未绑定原修订机构');
+    const params={orgId:this.org,account:value(vars,'loginAccount'),detail:value(vars,'changeRevisionDetailId'),
+      source:value(vars,'changeRevisionRecordId'),instance:value(vars,'changeRevisionInstance'),
+      code:value(vars,'newFileCode'),documentId:value(vars,'newDocumentId')};
+    const response=await this.reader.read('readonly_sql',{
+      sql:`SELECT d.id,d.doc_id,d.file_code,m.id AS change_id,m.incident
+        FROM gxp_dms_document_change_detailed d
+        JOIN gxp_dms_flow_document_change m ON m.id=d.ref_id AND m.orgId=d.orgId AND m.isDeleted=0
+        JOIN org_user u ON u.user_id=m.creatorId AND u.user_account=%(account)s
+        JOIN act_hi_procinst p ON p.PROC_INST_ID_=m.incident AND p.BUSINESS_KEY_=m.id AND p.STATE_='COMPLETED'
+        WHERE d.orgId=%(orgId)s AND d.id=%(detail)s AND d.creatorId=u.user_id AND d.isDeleted=0
+          AND d.pre_review_type='fileRevision' AND d.doc_change_status='pendingExecution'
+          AND d.doc_id=%(documentId)s AND d.file_code=%(code)s AND m.flow_status='completed'
+          AND m.id=%(source)s AND m.incident=%(instance)s
+          AND NOT EXISTS (SELECT 1 FROM gxp_dms_flow_document_revision r WHERE r.orgId=d.orgId AND r.change_details_id=d.id)
+        LIMIT 2`,
+      params,reason:'核实拦截后的修订变更仍待执行且无修订主单',max_rows:2
+    },z.object({rows:z.array(rowShape),row_count:z.number().optional(),truncated:z.literal(false)}));
+    if(response.rows.length!==1||response.row_count!==undefined&&response.row_count!==1)
+      throw new Blocked('无法证明原修订未产生主单或流程，保留断点，不重试');
+    expectFields(response.rows[0],{id:params.detail,doc_id:params.documentId,file_code:params.code,
+      change_id:params.source,incident:params.instance},'原修订来源');
   }
 
   async revisionSample(account:string,code:string|undefined,completed:boolean) {

@@ -12,6 +12,7 @@ const sample = '<!doctype html><html><meta charset="utf-8"><body>' + [
   'onmouseleave="document.querySelector(\'#org\').hidden=true">测试起草</b><b hidden id="org">测试机构</b>',
   '<button data-component-key="ChangeOrg" onclick="document.querySelector(\'#org\').innerText=\'其他机构\'">更换机构</button>',
   '<button role="menuitem">文件管理</button>',
+  '<button data-component-key="Reload" onclick="location.reload()">重新加载</button>',
   '<div data-component-key="FileCode"><input required value="A-1"></div>',
   '<div data-component-key="FormType"><select><option value="pageRecord">页记录</option>',
   '<option value="template">模板</option></select></div>',
@@ -79,6 +80,18 @@ test('isolated real Chrome: form interactions, sessions, guards and task observa
     expect(session).toStrictEqual(JSON.parse(JSON.stringify(session)));
     await driver.login('qa');
     await run('open','home');
+    // Task views share the physical editor, not merely a route or file code.
+    const fields={...options.components,fileCode:{selector:'[data-component-key="FileCode"]'}};
+    const owner=driver.forTask(fields,new Map());
+    const edit=await owner.bindEdit('S02','A-1');
+    await driver.forTask(fields,new Map()).assertEdit(structuredClone(edit));
+    await expect(driver.assertClean('drafter')).rejects.toThrow('原编辑页');
+    await expect(owner.execute('drafter',{action:'open',component:'home'})).rejects.toThrow('原编辑页');
+    await expect(run('open','home')).rejects.toThrow('原编辑页');
+    await run('click','Reload');
+    await expect(owner.assertEdit(edit)).rejects.toThrow('原编辑页');
+    await expect(owner.bindEdit('S02','A-1')).rejects.toThrow('不能换单');
+    await owner.releaseEdit(edit);
     await expect(run('open','forbidden')).rejects.toThrow(Blocked);
     const scan=await driver.discover('drafter');
     expect(scan.frames).toHaveLength(2);
@@ -90,7 +103,13 @@ test('isolated real Chrome: form interactions, sessions, guards and task observa
     expect(taught.steps).toHaveLength(1);
     await run('assertText','child','子窗体');
     await run('assertRequired','FileCode');
+    const next=await owner.bindEdit('S02','A-1');
     await run('fill','FileCode','B-1');
+    await expect(owner.assertEdit(next)).rejects.toThrow('目标归属不一致');
+    await owner.releaseEdit(edit);
+    await expect(driver.assertClean('drafter')).rejects.toThrow('原编辑页');
+    await owner.releaseEdit(next);
+    await driver.assertClean('drafter');
     expect(await run('capture','FileCode')).toBe('B-1');
     const durations=[];
     for(let i=0;i<100;i++) {

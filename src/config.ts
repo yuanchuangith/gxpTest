@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Blocked, browserSchema, componentSchema, key, lookSchema, uiSchema } from './types.js';
+import { isDeepStrictEqual } from 'node:util';
+import { Blocked, browserSchema, componentSchema, flowName, key, lookSchema, uiSchema, type FlowStep, type UiStep } from './types.js';
 
 export const root = fileURLToPath(new URL('../',import.meta.url));
 export const version: string = JSON.parse(readFileSync(path.join(root,'package.json'),'utf8')).version;
@@ -11,6 +12,8 @@ export const home = path.resolve(process.env.CPMTEST_HOME || path.join(
   process.env.LOCALAPPDATA || path.join(homedir(),'.local','share'),'GxpCpmTest'));
 export const configPath = path.join(home,'config.json');
 export const flows = ['change','new','revision'] as const;
+export const submitControls={change:'submitChange',new:'submitNew',revision:'submitRevision',
+  reissue:'submitReissue',recordApply:'submitRecordApply'} as const;
 export const accountKey=(id:string)=>id.trim().toLowerCase();
 const accountList=z.array(z.string().trim().min(1).max(100)).transform(ids=>{
   const seen=new Set<string>();
@@ -30,10 +33,16 @@ const laneSchema=z.object({
 export type Lane=z.infer<typeof laneSchema>;
 const parallelSchema=z.object({
   maxConcurrency:z.number().int().min(1).max(4).default(2),
+  singleRoles:z.record(testIdentity,z.array(key)).optional(),
   lanes:z.array(laneSchema).default([])
 }).strict();
+const nodeName=z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} _.:（）()-]+$/u)
+  .refine(v=>!['__proto__','constructor','prototype'].includes(v));
 const automationSchema=z.object({
   allowSelfReview:z.boolean().optional(),
+  selfReviewGrants:z.array(z.object({
+    identity:testIdentity,orgId:key,role:key,flow:flowName,node:nodeName
+  }).strict()).optional(),
   accountId:z.string().trim().min(1).max(100).optional(), displayName:z.string().trim().min(1).max(100).optional(),
   allowedAccounts:accountList.optional(),excludedAccounts:accountList.optional(),
   dualSignAccounts:accountList.optional(),parallel:parallelSchema.optional(),
@@ -68,21 +77,29 @@ const automationSchema=z.object({
       owners.set(person,lane.id);
     }
   }
+  const declared=new Set<string>();
+  for(const identity of Object.keys(parallel.singleRoles??{})){
+    const id=accountKey(identity);
+    if(!owners.has(id)||declared.has(id))return reject('单人角色须绑定不重复的泳道账号：'+identity);
+    declared.add(id);
+  }
 });
 const stage = z.object({
   roles:z.array(key).min(1), preview:key.optional(), readOnly:z.array(key).default([]),
-  opinion:key.optional(),
+  opinion:key.optional(), member:key.optional(),
+  matrix:z.object({orgId:key,varName:key,controlIds:z.array(key).min(1)}).strict().optional(),
   fields:z.array(uiSchema).default([]), agree:key.default('agree'), sendBack:key.default('sendBack')
-}).strict();
+}).strict().refine(node=>!node.member||!node.matrix,'同一审批节点不能同时指定静态控件和动态矩阵');
 const route = z.object({
-  nodes:z.record(z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} _.:（）()-]+$/u)
-    .refine(v=>!['__proto__','constructor','prototype'].includes(v)),stage),
+  nodes:z.record(nodeName,stage),
   completed:z.string().min(1), active:z.array(z.string().min(1)).min(1),
+  reference:z.object({recordId:key,instanceId:key}).strict().optional(),
   approveResult:z.string().default(''),returnResult:z.string().default(''),
   timeoutMs:z.number().int().positive().default(120000)
 }).strict();
 export const configSchema=z.object({
   environment:key, isolated:z.literal(true), recipients:z.array(z.string().min(1)),
+  dashboard:z.object({port:z.number().int().min(1024).max(65535).optional()}).strict().optional(),
   browser:browserSchema.omit({profileDir:true}),
   look:lookSchema, workflow:z.object({change:route,new:route,revision:route,
     reissue:route.optional(),recordApply:route.optional()}),
@@ -96,21 +113,71 @@ export const configSchema=z.object({
   navigation:z.record(key,z.array(uiSchema).min(1)).default({})
 }).strict();
 export type Settings=z.infer<typeof configSchema>;
+// Scope is pinned at planning. Calibration and scheduling can change; only
+// roles already claimed by this attempt must retain their account bindings.
+export function sameExecutionSettings(a:Settings,b:Settings,roles:Iterable<string>=[]){
+  if(a.environment!==b.environment||a.browser.baseUrl!==b.browser.baseUrl||
+      !isDeepStrictEqual([...new Set(a.browser.allowedOrigins)].sort(),[...new Set(b.browser.allowedOrigins)].sort())||
+      a.look.projectId!==b.look.projectId||a.look.appId!==b.look.appId)return false;
+  for(const role of roles){
+    const next=a.browser.roles[role],before=b.browser.roles[role];
+    if(!next||!before||next.account!==before.account||accountKey(next.identity)!==accountKey(before.identity))return false;
+  }
+  return true;
+}
+
+// A replenished configuration can narrow a declared recipient list. It must
+// never broaden the approved batch or turn a disjoint list into unrestricted [].
+export function recipientScope(current:Settings,approved:Settings){
+  const previous=approved.recipients;
+  const recipients=previous.length
+    ?current.recipients.length?current.recipients.filter(value=>previous.includes(value)):previous
+    :current.recipients;
+  if(previous.length&&!recipients.length)throw new Blocked('执行环境或泳道的接收范围与原授权无交集');
+  const recipientControls={...current.recipientControls};
+  for(const [button,controls] of Object.entries(approved.recipientControls))
+    recipientControls[button]=[...new Set([...controls,...recipientControls[button]??[]])];
+  return {...current,recipients,recipientControls};
+}
 export type AccountPolicy=Settings['automation'];
 export class AccountPolicyBlocked extends Blocked {}
 
-/** A single configured pair can fan out only when no second signer or
- * independent approver can be needed. The full pair remains one atomic lease. */
-export function lanesFor(config:Settings,single=false):Lane[]{
+export function parallelWarning(config:Settings){
   const parallel=config.automation?.parallel;
-  if(!parallel||parallel.maxConcurrency===1)return [];
+  if(parallel?.maxConcurrency===1&&parallel.lanes.length>=2)
+    return '已配置 '+parallel.lanes.length+' 条泳道，但 maxConcurrency: 1 限制为单路串行';
+}
+
+/** Keep paired leases intact for signing and review. Only independent work
+ * can select a solo lease; retain the original two-account lane IDs. */
+export function lanesFor(config:Settings,single=false,resuming=false):Lane[]{
+  const parallel=config.automation?.parallel;
+  if(!parallel||!resuming&&parallel.maxConcurrency===1)return [];
   const lanes=parallel.lanes;
-  if(single&&lanes.length===1&&lanes[0].dualSignAccounts.length===2){
-    return [lanes[0].drafter,lanes[0].reviewer].map((account,i)=>({
-      id:'W'+(i+1),prefix:'W'+(i+1)+'-',drafter:account,reviewer:account,dualSignAccounts:[account]
+  if(single){
+    // Adding another pair changes the naming convention for new solo jobs.
+    // Match old IDs *and* their recorded account/prefix only on resume.
+    const solos=(lane:Lane,legacy:boolean)=>[lane.drafter,lane.reviewer].map((account,i)=>({
+      id:legacy?'W'+(i+1):lane.id+(i?'-B':'-A'),prefix:legacy?'W'+(i+1)+'-':lane.prefix+(i?'B-':'A-'),
+      drafter:account,reviewer:account,dualSignAccounts:[account]
     }));
+    const pairs=lanes.filter(l=>l.dualSignAccounts.length===2);
+    if(resuming)return pairs.flatMap(l=>[...solos(l,true),...solos(l,false)]);
+    if(lanes.length===1&&pairs.length===1)return solos(lanes[0],true);
+    if(parallel.maxConcurrency===4&&lanes.length===2&&pairs.length===2)return pairs.flatMap(l=>solos(l,false));
   }
   return lanes;
+}
+
+export function laneAllowsRole(config:Settings,lane:Lane,role:string){
+  const parallel=config.automation?.parallel;
+  if(!Object.hasOwn(config.browser.roles,role))return false;
+  if(lane.dualSignAccounts.length!==1||!parallel)return true;
+  const id=accountKey(lane.drafter);
+  if(parallel.singleRoles)return Object.entries(parallel.singleRoles)
+    .some(([actor,roles])=>accountKey(actor)===id&&roles.includes(role));
+  if(parallel.lanes.length===1)return true;
+  return parallel.lanes.some(l=>accountKey(role==='drafter'?l.drafter:l.reviewer)===id);
 }
 
 /** Bind logical roles on a copy. No change to the credential index or the
@@ -119,6 +186,11 @@ export function laneConfig(config:Settings,lane:Lane):Settings{
   const cfg=structuredClone(config);
   const policy=cfg.automation!;
   for(const id of lane.dualSignAccounts)assertAccountAllowed(policy,id,'并行泳道');
+  if(lane.dualSignAccounts.length===1)policy.allowSelfReview=false;
+  // Restrict accounts, not the grant list. Filtering another maker's grants
+  // to [] would re-enable legacy accountId and suppress reviewer selection.
+  policy.allowedAccounts=[...lane.dualSignAccounts];
+  policy.dualSignAccounts=[...lane.dualSignAccounts];
   const maker=accountKey(cfg.browser.roles.drafter?.identity??'@login');
   for(const [name,binding] of Object.entries(cfg.browser.roles)){
     const before=accountKey(binding.identity);
@@ -129,8 +201,6 @@ export function laneConfig(config:Settings,lane:Lane):Settings{
     if(before!==accountKey(binding.identity))delete binding.displayName;
   }
   if(maker!==accountKey(lane.drafter))delete policy.displayName;
-  policy.allowedAccounts=[...lane.dualSignAccounts];
-  policy.dualSignAccounts=[...lane.dualSignAccounts];
   delete policy.parallel;
   return cfg;
 }
@@ -154,11 +224,82 @@ export function filterAllowedAccounts(policy:AccountPolicy,pool:readonly string[
   return accountList.parse(pool).filter(id=>isAccountAllowed(policy,id));
 }
 
-// Used only after matching an isolated checklist's workflow node, role and assignee.
+export function hasSelfReviewGrants(policy:AccountPolicy):policy is NonNullable<AccountPolicy>&{
+  selfReviewGrants:NonNullable<NonNullable<AccountPolicy>['selfReviewGrants']>
+}{
+  return !!policy?.selfReviewGrants?.length;
+}
+
+// Account eligibility alone never grants permission for a workflow node.
 export function allowsSelfReview(policy:Settings['automation'],identity:string) {
   return isAccountAllowed(policy,identity)&&policy?.allowSelfReview!==false&&
-    (!policy?.accountId||accountKey(policy.accountId)===accountKey(identity));
+    (hasSelfReviewGrants(policy)
+      ?policy.selfReviewGrants.some(g=>accountKey(g.identity)===accountKey(identity))
+      :!policy?.accountId||accountKey(policy.accountId)===accountKey(identity));
 }
+
+type Flow=FlowStep['flow'];
+export function canSelfReview(config:Settings,role:string,identity:string,flow:Flow,node:string,orgId=config.look.orgId){
+  const policy=config.automation,stages=config.workflow[flow]?.nodes;
+  if(!identity||identity.startsWith('@')||!allowsSelfReview(policy,identity)||
+      !stages||!Object.hasOwn(stages,node)||!stages[node].roles.includes(role))return false;
+  const matrix=stages[node].matrix;
+  if(matrix&&(matrix.orgId!==orgId||config.look.orgId!=='@login'&&config.look.orgId!==orgId))return false;
+  if(!hasSelfReviewGrants(policy))return true;
+  const binding=config.browser.roles[role]?.identity;
+  return !!binding&&(binding==='@login'||accountKey(binding)===accountKey(identity))&&
+    !!orgId&&!orgId.startsWith('@')&&(config.look.orgId==='@login'||orgId===config.look.orgId)&&
+    policy.selfReviewGrants.some(g=>g.orgId===orgId&&
+      accountKey(g.identity)===accountKey(identity)&&g.role===role&&g.flow===flow&&g.node===node);
+}
+
+// Planning has no bound organization yet. Never use this provisional check
+// to select a member or process a task.
+export function maySelfReview(config:Settings,role:string,identity:string,flow:Flow,node:string){
+  if(config.look.orgId==='@login'&&hasSelfReviewGrants(config.automation))
+    return config.automation.selfReviewGrants.some(g=>canSelfReview(config,role,identity,flow,node,g.orgId));
+  if(config.look.orgId==='@login')
+    return canSelfReview(config,role,identity,flow,node,config.workflow[flow]?.nodes[node]?.matrix?.orgId);
+  return canSelfReview(config,role,identity,flow,node);
+}
+
+export function sampleSelfReview(config:Settings,identity:string,flow:Flow,orgId?:string){
+  const policy=config.automation;
+  if(!policy||policy.allowSelfReview===false)return false;
+  if(!hasSelfReviewGrants(policy))return !!policy.accountId&&(identity==='@login'&&orgId===undefined||
+    accountKey(policy.accountId)===accountKey(identity))&&isAccountAllowed(policy,policy.accountId);
+  const nodes=Object.keys(config.workflow[flow]?.nodes??{});
+  const permitted=(org:string)=>nodes.length>0&&nodes.every(node=>canSelfReview(config,'drafter',identity,flow,node,org));
+  if(orgId===undefined&&config.look.orgId==='@login')return policy.selfReviewGrants.some(g=>permitted(g.orgId));
+  return permitted(orgId??config.look.orgId);
+}
+
+export function selfReviewNodes(config:Settings,role:string,identity:string,orgId=config.look.orgId) {
+  return Object.entries(config.workflow).flatMap(([flow,route])=>
+    Object.keys(route?.nodes??{}).filter(node=>canSelfReview(config,role,identity,flow as Flow,node,orgId))
+      .map(node=>({flow,node})));
+}
+
+export function approvalMember(config:Settings,role:string,identity:string,step:Pick<UiStep,'value'|'flow'|'node'>,orgId=config.look.orgId) {
+  if((step.flow||step.node)&&(!step.flow||!step.node||!Object.hasOwn(config.workflow[step.flow]?.nodes??{},step.node)))
+    throw new Blocked('未指定有自审授权的实际流程和节点');
+  const other=step.value!==undefined&&step.value!=='@login'&&accountKey(step.value)!==accountKey(identity);
+  if(!hasSelfReviewGrants(config.automation)&&step.value!==undefined&&step.value!=='@login'&&
+      (!step.flow&&!step.node||other))return step.value;
+  if(!step.flow||!step.node)throw new Blocked('自动选审批人须指定流程和节点');
+  if(!other&&canSelfReview(config,role,identity,step.flow,step.node,orgId))return identity;
+  if((other||step.value===undefined)&&role==='drafter'&&hasSelfReviewGrants(config.automation)){
+    const lane=config.automation.parallel?.lanes.find(l=>accountKey(l.drafter)===accountKey(identity));
+    const roles=config.workflow[step.flow]!.nodes[step.node].roles;
+    const partners=roles.map(r=>config.browser.roles[r]?.identity)
+      .filter(actor=>actor&&!actor.startsWith('@')&&accountKey(actor)!==accountKey(identity)&&
+        (!lane||accountKey(lane.reviewer)===accountKey(actor))&&(!other||accountKey(actor)===accountKey(step.value!))&&
+        isAccountAllowed(config.automation,actor));
+    if(partners.length===1)return partners[0];
+  }
+  throw new Blocked('当前账号或角色未获该节点自审授权，请指定已获授权的审批人');
+}
+
 export function loadConfig(file=configPath) {
   const source=existsSync(file)?file:path.join(root,'config/environments.example.json');
   const result=configSchema.safeParse(JSON.parse(readFileSync(source,'utf8')));
@@ -170,6 +311,16 @@ export function loadConfig(file=configPath) {
   for(const lane of config.automation?.parallel?.lanes??[])
     for(const account of lane.dualSignAccounts)assertAccountAllowed(config.automation,account,lane.id+' 泳道');
   const b=config.browser;
+  for(const roles of Object.values(config.automation?.parallel?.singleRoles??{}))
+    if(roles.some(r=>!Object.hasOwn(b.roles,r)))throw new Blocked('并行配置无效：单人角色未在 browser.roles 中声明');
+  const makers=config.automation?.parallel?.lanes.map(l=>l.drafter)??[];
+  if(b.roles.drafter)makers.push(b.roles.drafter.identity);
+  for(const grant of config.automation?.selfReviewGrants??[]){
+    assertAccountAllowed(config.automation,grant.identity,'自审授权');
+    if(!makers.some(id=>accountKey(id)===accountKey(grant.identity))||
+        !Object.hasOwn(b.roles,grant.role)||!config.workflow[grant.flow]?.nodes[grant.node]?.roles.includes(grant.role))
+      throw new Blocked('自审授权须匹配专用起草账号及已配置的角色、流程和节点');
+  }
   const warn=config.automation?.hangThresholdMs??Math.max(b.timeoutMs,20000);
   if(config.automation?.hardTimeoutMs&&config.automation.hardTimeoutMs<=warn)
     throw new Blocked('硬超时须大于卡死预警时间：'+warn+' ms');
@@ -183,10 +334,17 @@ export function loadConfig(file=configPath) {
     if(steps.some(s=>!['open','wait','click','assertVisible'].includes(s.action)||s.write||
       (s.action==='click'&&!['menuItem','openForm'].includes(b.components[s.component]?.kind??''))))
       throw new Blocked('导航路径只能包含已核对的打开、点击和等待操作');
-  for(const steps of [...Object.values(config.extraFields),...Object.values(config.workflow).flatMap(route=>
-    route ? Object.values(route.nodes).map(n=>n.fields) : [])])
-    if(steps.some(s=>!['fill','select','assertValue','assertReadOnly'].includes(s.action)||s.write))
+  const ordinary=(s:UiStep)=>['fill','select','assertValue','assertReadOnly'].includes(s.action)&&!s.write;
+  for(const route of Object.values(config.workflow))
+    if(route&&Object.values(route.nodes).some(n=>!n.fields.every(ordinary)))
       throw new Blocked('补充字段仅允许填写、选择和校验');
+  for(const [button,steps] of Object.entries(config.extraFields))for(const s of steps){
+    if(ordinary(s))continue;
+    const nodes=s.flow&&config.workflow[s.flow]?.nodes;
+    if(s.write||s.action!=='selectMember'||!s.flow||button!==submitControls[s.flow]||!nodes||!s.node||
+        !Object.hasOwn(nodes,s.node)||nodes[s.node].member&&nodes[s.node].member!==s.component)
+      throw new Blocked('补充字段仅允许填写、选择和校验；审批选人须对应已授权的提交按钮、流程和节点');
+  }
   for (const [name,r] of Object.entries(b.roles))
     if(!/^[a-zA-Z0-9_-]+$/.test(r.account)) throw new Blocked('账号配置无效：'+name);
   if(!/^[a-zA-Z0-9_-]+$/.test(config.environment)) throw new Blocked('环境标识无效');

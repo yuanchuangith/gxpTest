@@ -11,7 +11,7 @@ const manifest = {
   displayName: 'GXP 自动化测试 (CpmTest)',
   version: JSON.parse(readFileSync(path.join(root,'package.json'), 'utf8')).version,
   description:
-    '优先用常驻 Playwright 快测单个 GXP 动作或页面、批量执行验收清单，核对 Look 与实时进度；内置 browser 子代理处理预览、排版和原生排查。',
+    '用常驻 Playwright 并行快测 GXP 动作、页面和验收清单，在统一控制台查看实例与任务。仅在用户明确指定时使用内置 browser 子代理。',
   author: {
     name: 'Local developer'
   },
